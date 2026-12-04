@@ -37,7 +37,7 @@ from .paths import (
     sha256_bytes,
     sha256_file,
 )
-from .policy import DEFAULT_POLICY, is_placeholder_value, load_security_policy, scan_secrets
+from .policy import DEFAULT_POLICY, base_url_allowed, is_placeholder_value, load_security_policy, scan_secrets
 from .render import load_targets_manifest, normalize_harness
 
 
@@ -809,7 +809,7 @@ def audit_live_agent_processes(
             if upper.endswith(base_url_suffixes) or upper == "OLLAMA_HOST":
                 if not is_placeholder_value(var_val, pol):
                     allowed_prefixes = allowed_base_urls.get(upper, [])
-                    is_allowed_cloud = any(var_val.startswith(pref) for pref in allowed_prefixes)
+                    is_allowed_cloud = base_url_allowed(var_val, allowed_prefixes)
                     is_allowed_local = _is_loopback_local_model_url(var_val)
                     if not (is_allowed_cloud or is_allowed_local):
                         f_entry = {
