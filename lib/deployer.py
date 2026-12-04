@@ -66,69 +66,91 @@ def acquire_lock(ctx: RuntimeContext) -> Iterator[Path]:
             os.close(fd)
 
 
+def _git_out(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["git", *args], cwd=repo_root, capture_output=True, text=True, check=False)
+
+
+def signing_in_effect(ctx: RuntimeContext) -> bool:
+    """True when --require-signed was passed or the repo has commit.gpgsign=true."""
+    if ctx.require_signed:
+        return True
+    if not (ctx.repo_root / ".git").exists():
+        return False
+    return _git_out(ctx.repo_root, "config", "--bool", "--get", "commit.gpgsign").stdout.strip() == "true"
+
+
 def verify_git_head(ctx: RuntimeContext) -> tuple[bool, str]:
-    """Verify signed git HEAD when commit.gpgsign is enabled or require_signed=True."""
+    """Verify the git HEAD signature whenever signing is in effect.
+
+    Signing is in effect when ``require_signed`` is set or the repository has
+    ``commit.gpgsign=true``. Once it is, the check fails closed: an unsigned HEAD,
+    a configured-but-missing ``gpg.ssh.allowedSignersFile`` or a failing
+    ``git verify-commit`` all reject. A repo with signing off passes with a note.
+    """
     git_dir = ctx.repo_root / ".git"
     if not git_dir.exists():
         if ctx.require_signed:
             return False, "Missing .git repository for required commit signature check"
         return True, "no .git directory (skipped)"
 
-    has_head = subprocess.run(
-        ["git", "rev-parse", "--verify", "HEAD"],
-        cwd=ctx.repo_root,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    has_head = _git_out(ctx.repo_root, "rev-parse", "--verify", "HEAD")
     if has_head.returncode != 0:
         if ctx.require_signed:
             return False, "Repository has no commits to verify"
         return True, "no commits yet"
 
-    gpgsign = subprocess.run(
-        ["git", "config", "--bool", "--get", "commit.gpgsign"],
-        cwd=ctx.repo_root,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    should_verify = ctx.require_signed or gpgsign.stdout.strip() == "true"
-    if not should_verify:
+    if not signing_in_effect(ctx):
         return True, "commit signing not enabled"
 
-    sig_state_res = subprocess.run(
-        ["git", "show", "-s", "--format=%G?", "HEAD"],
-        cwd=ctx.repo_root,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    sig_state = sig_state_res.stdout.strip()
-    if sig_state == "N" and not ctx.require_signed:
-        return True, "HEAD unsigned (optional)"
+    sig_state = _git_out(ctx.repo_root, "show", "-s", "--format=%G?", "HEAD").stdout.strip()
+    if sig_state == "N":
+        return False, "HEAD is unsigned but commit signing is in effect (commit.gpgsign=true or --require-signed)"
 
-    allowed_file = subprocess.run(
-        ["git", "config", "--get", "gpg.ssh.allowedSignersFile"],
-        cwd=ctx.repo_root,
-        capture_output=True,
-        text=True,
-        check=False,
-    ).stdout.strip()
-    if allowed_file and not Path(allowed_file).expanduser().exists() and not ctx.require_signed:
-        return True, "allowedSignersFile missing on test host"
+    allowed_file = _git_out(ctx.repo_root, "config", "--get", "gpg.ssh.allowedSignersFile").stdout.strip()
+    if allowed_file and not Path(allowed_file).expanduser().exists():
+        return False, f"gpg.ssh.allowedSignersFile {allowed_file!r} does not exist; cannot verify HEAD"
 
-    res = subprocess.run(
-        ["git", "verify-commit", "HEAD"],
-        cwd=ctx.repo_root,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    res = _git_out(ctx.repo_root, "verify-commit", "HEAD")
     if res.returncode != 0:
         detail = (res.stderr or res.stdout or f"git verify-commit HEAD failed (status={sig_state or 'unknown'})").strip()
         return False, detail
     return True, "HEAD signature verified"
+
+
+# Repository paths whose contents are rendered or executed into harness configs.
+RENDERED_INPUT_DIRS = ("canonical", "policy", "targets", "wrappers")
+
+
+def working_tree_changes(ctx: RuntimeContext) -> list[str]:
+    """Return paths where the working tree differs from HEAD.
+
+    Covers modified/deleted/renamed tracked files anywhere in the repo, plus
+    untracked AND ignored files under the rendered input directories (the
+    renderer copies whole directories such as canonical/skills/, so an ignored
+    file there would be deployed without ever being signed).
+    """
+    if not (ctx.repo_root / ".git").exists():
+        return []
+    changes: list[str] = []
+    tracked = _git_out(ctx.repo_root, "status", "--porcelain=v1", "--untracked-files=no")
+    if tracked.returncode != 0:
+        return [f"<git status failed: {tracked.stderr.strip()}>"]
+    changes.extend(ln for ln in tracked.stdout.splitlines() if ln.strip())
+    extra = _git_out(
+        ctx.repo_root,
+        "status",
+        "--porcelain=v1",
+        "--untracked-files=all",
+        "--ignored=matching",
+        "--",
+        *RENDERED_INPUT_DIRS,
+    )
+    if extra.returncode != 0:
+        return changes + [f"<git status failed: {extra.stderr.strip()}>"]
+    for ln in extra.stdout.splitlines():
+        if ln.startswith(("??", "!!")) and ln not in changes:
+            changes.append(ln)
+    return changes
 
 
 def _git_head_sha(repo_root: Path) -> str:
@@ -492,6 +514,18 @@ def apply_targets(
         sig_ok, sig_msg = verify_git_head(ctx)
         if not sig_ok:
             raise RuntimeError(f"Git HEAD signature verification failed: {sig_msg}")
+        dirty_override: dict[str, Any] | None = None
+        if signing_in_effect(ctx):
+            dirty = working_tree_changes(ctx)
+            if dirty and not ctx.allow_dirty:
+                shown = "; ".join(dirty[:10]) + (" ..." if len(dirty) > 10 else "")
+                raise RuntimeError(
+                    "Working tree differs from the verified signed HEAD, so the signature does not cover "
+                    f"what would be deployed: {shown}. Commit (signed) or clean the changes, or pass "
+                    "--allow-dirty to deploy anyway (recorded in deployed-manifest.json)."
+                )
+            if dirty:
+                dirty_override = {"allowed_by": "--allow-dirty", "changes": dirty}
 
         all_targets = load_targets_manifest(ctx.repo_root)
         active_targets = _filter_active_targets(
@@ -563,6 +597,8 @@ def apply_targets(
                 "home_dir": str(ctx.home_dir),
                 "targets": deployed_map,
             }
+            if dirty_override is not None:
+                manifest_obj["dirty_tree_override"] = dirty_override
             atomic_write_text(
                 manifest_path,
                 dump_json(manifest_obj),
@@ -584,6 +620,7 @@ def apply_targets(
             "snapshot_id": snap_dir.name,
             "manifest_path": str(manifest_path),
             "git_sig": sig_msg,
+            "dirty_tree_override": dirty_override,
             "cleanse": cleanse_summary,
         }
 

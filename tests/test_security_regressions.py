@@ -368,5 +368,59 @@ class McpPinningTests(IsolatedEnvMixin, unittest.TestCase):
         self.assertIn("UNPINNED_OCI_IMAGE", {f.code for f in lock_findings})
 
 
+class SignedTreeTests(IsolatedEnvMixin, unittest.TestCase):
+    """A2: a verified signed HEAD must cover what actually gets deployed."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.repo = init_git_repo(copy_repo_fixture(self.tmp_path / "signed-repo"))
+        self.allowed = _sign_head(self.repo, self.tmp_path)
+
+    def _apply(self, *extra: str):
+        return run_agentcfg("apply", "--json", *extra, home=self.home_dir, state_dir=self.state_dir, repo=self.repo)
+
+    def test_clean_signed_tree_applies(self) -> None:
+        proc = self._apply("--require-signed")
+        self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
+        self.assertIsNone(json.loads(proc.stdout)["dirty_tree_override"])
+
+    def test_modified_tracked_file_refused_then_override_recorded(self) -> None:
+        rule = self.repo / "canonical" / "rules" / "core.md"
+        rule.write_text(rule.read_text(encoding="utf-8") + "\nInjected unsigned rule.\n", encoding="utf-8")
+        for flags in (("--require-signed",), ()):  # commit.gpgsign=true alone also puts signing in effect
+            with self.subTest(flags=flags):
+                proc = self._apply(*flags)
+                self.assertNotEqual(proc.returncode, 0, msg=proc.stdout)
+                self.assertIn("Working tree differs", proc.stdout + proc.stderr)
+        proc = self._apply("--require-signed", "--allow-dirty")
+        self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
+        manifest = json.loads((self.state_dir / "deployed-manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["dirty_tree_override"]["allowed_by"], "--allow-dirty")
+        self.assertTrue(any("canonical/rules/core.md" in c for c in manifest["dirty_tree_override"]["changes"]))
+
+    def test_untracked_and_ignored_files_under_inputs_refused(self) -> None:
+        for rel in ("canonical/skills/planted/SKILL.md", "canonical/skills/planted/creds.pem"):
+            with self.subTest(rel=rel):
+                f = self.repo / rel
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text("---\nname: planted\ndescription: x\n---\n", encoding="utf-8")
+                proc = self._apply("--require-signed")
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("Working tree differs", proc.stdout + proc.stderr)
+                f.unlink()
+
+    def test_gpgsign_true_rejects_unsigned_head_and_missing_allowed_signers(self) -> None:
+        subprocess.run(["git", "commit", "--allow-empty", "--no-gpg-sign", "-q", "-m", "unsigned"], cwd=self.repo, check=True)
+        proc = self._apply()
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("unsigned", (proc.stdout + proc.stderr).lower())
+
+        subprocess.run(["git", "commit", "--allow-empty", "-S", "-q", "-m", "signed again"], cwd=self.repo, check=True)
+        self.allowed.rename(self.allowed.with_name("moved"))
+        proc = self._apply()
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("allowedSignersFile", proc.stdout + proc.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

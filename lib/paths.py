@@ -25,6 +25,9 @@ class RuntimeContext:
     project_dir: Path | None = None
     grok_flavor: str | None = None
     require_signed: bool = False
+    # Explicit override for the clean-tree check that runs when commit signature
+    # verification is in effect; recorded in deployed-manifest.json when used.
+    allow_dirty: bool = False
 
     @classmethod
     def from_args(
@@ -35,6 +38,7 @@ class RuntimeContext:
         project: str | Path | None = None,
         grok_flavor: str | None = None,
         require_signed: bool = False,
+        allow_dirty: bool = False,
     ) -> RuntimeContext:
         default_repo = Path(__file__).resolve().parent.parent
         repo_raw = repo or os.environ.get("AGENTCFG_REPO") or default_repo
@@ -73,6 +77,7 @@ class RuntimeContext:
             project_dir=project_dir,
             grok_flavor=flavor,
             require_signed=require_signed,
+            allow_dirty=allow_dirty,
         )
 
 
