@@ -69,7 +69,7 @@ Traditional configuration managers assume a benign workstation with intact confi
 ### 1.3 Failure Class C: Degraded, Hostile, or Offline Network
 
 1. **Unreachable Cloud Endpoints**: When cloud APIs (`api.openai.com`, `api.anthropic.com`, `generativelanguage.googleapis.com`) are unreachable or untrusted (captive portal, MITM proxy, airgapped lab), agents fail closed or hang on startup.
-2. **Corrupted Local Git Working Tree**: If `/home/omniboot/agentconfig` itself has a damaged working tree and cannot `git fetch` from GitHub, Stage 0 (`verify_or_recover_sot_repo`) automatically recovers from a checksummed (and, when signing is in effect, signature-verified) offline Git bundle (`~/.local/share/agentconfig/backups/*.bundle` created by `bin/agentcfg-backup` or passed via `--from-backup`) into `~/.local/state/agentcfg/recovery-sot/` (`0700`).
+2. **Corrupted Local Git Working Tree**: If the agentconfig checkout itself has a damaged working tree and cannot `git fetch` from GitHub, Stage 0 (`verify_or_recover_sot_repo`) automatically recovers from a checksummed (and, when signing is in effect, signature-verified) offline Git bundle (`~/.local/share/agentconfig/backups/*.bundle` created by `bin/agentcfg-backup` or passed via `--from-backup`) into `~/.local/state/agentcfg/recovery-sot/` (`0700`).
 3. **Loopback-Only Local Model Fallback (`--profile local-gemma`)**: Switches supported harnesses to strictly loopback-bound (`127.0.0.1:8080` LiteRT-LM or `127.0.0.1:11434` Ollama) **Google Gemma 4**, **FunctionGemma**, and **ShieldGemma 2** inference with zero outbound network dependency.
 
 ---

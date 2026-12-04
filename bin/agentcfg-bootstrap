@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# agentcfg-bootstrap — One-step setup of the host state a fresh clone does not carry:
+#   1. activates the repo pre-commit hook (core.hooksPath=.githooks),
+#   2. optionally enables SSH commit signing for THIS repo (--signing-key),
+#   3. optionally installs the systemd --user drift-monitor timer for THIS checkout path (--install-timer),
+#   4. reports missing optional tools and runs `agentcfg doctor`.
+# It never generates keys, never touches other repositories' config, and never runs `apply`.
+
+umask 0077
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+SIGNING_KEY=""
+ALLOWED_SIGNERS=""
+INSTALL_TIMER=0
+RUN_DOCTOR=1
+
+usage() {
+  cat <<'USAGE' >&2
+Usage: agentcfg-bootstrap [--repo <dir>] [--signing-key <ssh key or .pub>] [--allowed-signers <file>]
+                          [--install-timer] [--no-doctor]
+
+  --signing-key KEY      enable SSH commit/tag signing in this repo with KEY (an existing key; none is generated)
+  --allowed-signers F    allowed-signers file to use/extend (default: ~/.config/git/allowed_signers)
+  --install-timer        install systemd --user agentcfg-watch.{service,timer} pointing at this checkout
+  --no-doctor            skip the final `agentcfg doctor` report
+USAGE
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --repo) REPO_ROOT="${2:?--repo requires a directory}"; shift 2 ;;
+    --signing-key) SIGNING_KEY="${2:?--signing-key requires a path}"; shift 2 ;;
+    --allowed-signers) ALLOWED_SIGNERS="${2:?--allowed-signers requires a path}"; shift 2 ;;
+    --install-timer) INSTALL_TIMER=1; shift ;;
+    --no-doctor) RUN_DOCTOR=0; shift ;;
+    --help|-h) usage; exit 0 ;;
+    *) echo "agentcfg-bootstrap: unknown option: $1" >&2; usage; exit 2 ;;
+  esac
+done
+
+REPO_ROOT="$(cd "$REPO_ROOT" && pwd -P)"
+git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1 || {
+  echo "agentcfg-bootstrap: $REPO_ROOT is not a git checkout" >&2
+  exit 1
+}
+
+# 1. Pre-commit hook.
+chmod 0755 "$REPO_ROOT/.githooks/pre-commit"
+git -C "$REPO_ROOT" config --local core.hooksPath .githooks
+echo "[ok]   pre-commit hook active (core.hooksPath=.githooks)"
+
+# 2. Optional SSH commit signing for this repository only.
+if [ -n "$SIGNING_KEY" ]; then
+  key_path="${SIGNING_KEY/#\~/$HOME}"
+  pub_path="$key_path"
+  case "$key_path" in *.pub) ;; *) pub_path="${key_path}.pub" ;; esac
+  if [ ! -f "$pub_path" ]; then
+    echo "agentcfg-bootstrap: public key $pub_path not found (pass an existing ssh key; none is generated)" >&2
+    exit 1
+  fi
+  ALLOWED_SIGNERS="${ALLOWED_SIGNERS:-$HOME/.config/git/allowed_signers}"
+  ALLOWED_SIGNERS="${ALLOWED_SIGNERS/#\~/$HOME}"
+  install -d -m 0700 "$(dirname "$ALLOWED_SIGNERS")"
+  principal="$(git -C "$REPO_ROOT" config --get user.email || true)"
+  if [ -z "$principal" ]; then
+    echo "agentcfg-bootstrap: set git user.email before enabling signing (it is the allowed-signers principal)" >&2
+    exit 1
+  fi
+  pub_key="$(awk '{print $1" "$2}' "$pub_path")"
+  touch "$ALLOWED_SIGNERS"
+  chmod 0600 "$ALLOWED_SIGNERS"
+  if ! grep -qF "$pub_key" "$ALLOWED_SIGNERS"; then
+    printf '%s %s\n' "$principal" "$pub_key" >> "$ALLOWED_SIGNERS"
+  fi
+  git -C "$REPO_ROOT" config --local gpg.format ssh
+  git -C "$REPO_ROOT" config --local user.signingkey "$key_path"
+  git -C "$REPO_ROOT" config --local gpg.ssh.allowedSignersFile "$ALLOWED_SIGNERS"
+  git -C "$REPO_ROOT" config --local commit.gpgsign true
+  git -C "$REPO_ROOT" config --local tag.gpgsign true
+  echo "[ok]   SSH commit signing enabled for this repo (allowed signers: $ALLOWED_SIGNERS)"
+  echo "       note: with commit.gpgsign=true, 'agentcfg apply' now refuses an unsigned HEAD or a dirty tree"
+else
+  if [ "$(git -C "$REPO_ROOT" config --bool --get commit.gpgsign || true)" != "true" ]; then
+    echo "[warn] commit signing not enabled; re-run with --signing-key ~/.ssh/<key> to enable it"
+  fi
+fi
+
+# 3. Optional systemd --user timer bound to this checkout path.
+if [ "$INSTALL_TIMER" -eq 1 ]; then
+  unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+  install -d -m 0700 "$unit_dir"
+  python_bin="$(command -v python3)"
+  sed -e "s#^ExecStart=.*#ExecStart=${python_bin} ${REPO_ROOT}/bin/agentcfg watch-updates --check --fast#" \
+    "$REPO_ROOT/systemd/agentcfg-watch.service" > "$unit_dir/agentcfg-watch.service"
+  cp "$REPO_ROOT/systemd/agentcfg-watch.timer" "$unit_dir/agentcfg-watch.timer"
+  chmod 0600 "$unit_dir/agentcfg-watch.service" "$unit_dir/agentcfg-watch.timer"
+  if command -v systemctl >/dev/null 2>&1 && systemctl --user daemon-reload >/dev/null 2>&1 \
+    && systemctl --user enable --now agentcfg-watch.timer >/dev/null 2>&1; then
+    echo "[ok]   systemd --user agentcfg-watch.timer enabled (ExecStart uses $REPO_ROOT)"
+  else
+    echo "[warn] wrote units to $unit_dir but no systemd --user session; enable later with:"
+    echo "       systemctl --user daemon-reload && systemctl --user enable --now agentcfg-watch.timer"
+  fi
+fi
+
+# 4. Optional tooling report.
+for tool in gitleaks sops age bwrap ssh-keygen; do
+  if command -v "$tool" >/dev/null 2>&1 || [ -x "$HOME/.local/bin/$tool" ]; then
+    echo "[ok]   $tool present"
+  else
+    echo "[warn] $tool not found (optional; see README 'Bootstrap a fresh clone')"
+  fi
+done
+
+if [ "$RUN_DOCTOR" -eq 1 ]; then
+  echo
+  python3 "$REPO_ROOT/bin/agentcfg" doctor --repo "$REPO_ROOT" || true
+fi
