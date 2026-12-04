@@ -42,6 +42,10 @@ def build_isolated_env(
     xdg_runtime.mkdir(parents=True, exist_ok=True)
     os.chmod(xdg_runtime, 0o700)
     env["XDG_RUNTIME_DIR"] = str(xdg_runtime)
+    # XDG base dirs would otherwise point tools (e.g. agentcfg-bootstrap --install-timer)
+    # at the host's real config/data dirs; unset them so they derive from the temp HOME.
+    for xdg_var in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"):
+        env.pop(xdg_var, None)
     env.pop("AGENTCFG_REPO", None)
     env.pop("AGENTCFG_PROJECT", None)
     env.pop("AGENTCFG_GROK_FLAVOR", None)
