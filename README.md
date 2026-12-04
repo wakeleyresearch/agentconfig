@@ -69,7 +69,7 @@ Modern AI coding agents scatter instructions, MCP tool registries, hooks, permis
 |   - OS Keyring (gnome-keyring / secret-tool)                            |
 |   - Optional SOPS + age encrypted store (secrets/secrets.enc.yaml)      |
 |   - Native OAuth files kept out-of-band at 0600 in 0700 dirs            |
-|   - Injected at runtime via env -i whitelist (wrappers/mcp-secret-exec) |
+|   - Injected at runtime via env whitelist (wrappers/mcp-secret-exec)    |
 +------------------------------------+------------------------------------+
                                      |
 +-------------------------------------------------------------------------+
@@ -222,11 +222,16 @@ bin/agentcfg-remediate [--agent <name|all>] [--profile {canonical,failsafe,local
 # Run any harness with umask 0077, two-tier 0700 $TMPDIR / $XDG_RUNTIME_DIR,
 # optional failsafe env, or bwrap sandboxing for untrusted repos:
 wrappers/agent-env-run [--home <dir>] [--repo <dir>] [--failsafe] \
-  [--untrusted] [--require-bwrap] [--rw-cwd] -- <command> [args...]
+  [--untrusted] [--no-network] [--allow-unsandboxed] [--rw-cwd] -- <command> [args...]
+# --untrusted: bwrap with user/PID/IPC/UTS namespaces, throwaway HOME, /run/user hidden
+# (no session D-Bus / keyring / ssh-agent). Network stays shared unless --no-network.
+# Refuses to run if bwrap is unusable (unless --allow-unsandboxed) or if cwd contains HOME.
 
 # Inject only allowlisted secrets from gnome-keyring / sops+age under env -i:
 wrappers/mcp-secret-exec [--secret-ref ENV_VAR=REF]... [--unshare-net] \
-  [--require-bwrap] [--repo <dir>] -- <cmd> [args...]
+  [--allow-no-netns] [--path PATH] [--repo <dir>] -- <cmd> [args...]
+# Secrets reach the child only via its environment (never argv); PATH is reset to
+# /usr/local/bin:/usr/bin:/bin; --unshare-net fails closed without bwrap.
 
 # Create reproducible offline git bundle + deterministic tar.gz + SHA-256 (+ optional age encryption):
 bin/agentcfg-backup [--repo <dir>] [--out-dir <dir>] [--age-recipient <age1...>]
@@ -299,7 +304,7 @@ Ecosystem research (`#26`, verified in `#27`) benchmarked major open-source conf
 │   └── workflow.json                          # Workflow manifest & input schema
 ├── wrappers/
 │   ├── agent-env-run                          # umask 0077, private 0700 $TMPDIR/$XDG_RUNTIME_DIR, --failsafe, bwrap
-│   └── mcp-secret-exec                        # secret-tool / gi.Secret / sops+age -> env -i <VAR>=... <cmd>
+│   └── mcp-secret-exec                        # secret-tool / gi.Secret / sops+age -> scrubbed env (never argv) -> <cmd>
 ├── systemd/
 │   ├── agentcfg-watch.service                 # User oneshot service for agentcfg watch-updates --check
 │   └── agentcfg-watch.timer                   # Periodic user systemd timer
