@@ -7,12 +7,40 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
 
 from lib.policy import base_url_allowed, check_mcp_config_object, load_security_policy
-from lib.remediate import audit_live_agent_processes
-from tests.helpers import IsolatedEnvMixin, REPO_ROOT, run_agentcfg
+from lib.paths import RuntimeContext
+from lib.remediate import audit_live_agent_processes, verify_or_recover_sot_repo
+from tests.helpers import (
+    AGENTCFG_BACKUP_BIN,
+    IsolatedEnvMixin,
+    REPO_ROOT,
+    build_isolated_env,
+    copy_repo_fixture,
+    init_git_repo,
+    run_agentcfg,
+)
+
+
+def _sign_head(repo: Path, key_dir: Path) -> Path:
+    """Create an ephemeral ed25519 key, sign a new HEAD commit, return allowed_signers path."""
+    key = key_dir / "signing_key"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+    allowed = key_dir / "allowed_signers"
+    allowed.write_text(f"test@agentconfig.local {Path(str(key) + '.pub').read_text().strip()}\n", encoding="utf-8")
+    for k, v in (
+        ("gpg.format", "ssh"),
+        ("user.signingkey", str(key)),
+        ("gpg.ssh.allowedSignersFile", str(allowed)),
+        ("commit.gpgsign", "true"),
+    ):
+        subprocess.run(["git", "config", k, v], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "--allow-empty", "-S", "-q", "-m", "signed"], cwd=repo, check=True)
+    return allowed
 
 
 class BaseUrlAllowlistTests(IsolatedEnvMixin, unittest.TestCase):
@@ -164,6 +192,81 @@ class SnapshotRestoreBoundaryTests(IsolatedEnvMixin, unittest.TestCase):
         snap = self._apply_and_latest_snapshot()
         proc = run_agentcfg("restore", "--snapshot", snap.name, "--json", home=self.home_dir, state_dir=self.state_dir)
         self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
+
+
+class BackupRecoveryTests(IsolatedEnvMixin, unittest.TestCase):
+    """A3: remediation recovery must be held to the same bar as the normal path."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.backup_dir = self.home_dir / ".local" / "share" / "agentconfig" / "backups"
+        self.backup_dir.mkdir(parents=True, mode=0o700)
+        self.source = init_git_repo(copy_repo_fixture(self.tmp_path / "source-sot"))
+
+    def _backup(self) -> Path:
+        env = build_isolated_env(self.home_dir, self.state_dir)
+        proc = subprocess.run(
+            ["bash", str(AGENTCFG_BACKUP_BIN), "--repo", str(self.source), "--out-dir", str(self.backup_dir)],
+            env=env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
+        return sorted(self.backup_dir.glob("*.bundle"))[-1]
+
+    def _broken_ctx(self, require_signed: bool = False, signed_cfg_from: Path | None = None) -> RuntimeContext:
+        self._n = getattr(self, "_n", 0) + 1
+        broken = self.tmp_path / f"broken-sot-{self._n}"
+        if signed_cfg_from is not None:
+            shutil.copytree(signed_cfg_from, broken)
+        else:
+            copy_repo_fixture(broken)
+        (broken / "targets" / "targets.json").unlink()
+        return RuntimeContext.from_args(repo=broken, home=self.home_dir, state_dir=self.state_dir, require_signed=require_signed)
+
+    def test_missing_checksum_is_refused(self) -> None:
+        bundle = self._backup()
+        bundle.with_suffix(".sha256").unlink()
+        with self.assertRaisesRegex(RuntimeError, "checksum"):
+            verify_or_recover_sot_repo(self._broken_ctx(), from_backup=bundle)
+
+    def test_planted_bundle_is_not_auto_selected_without_checksum(self) -> None:
+        real = self._backup()
+        evil_src = init_git_repo(copy_repo_fixture(self.tmp_path / "evil-src"))
+        # Lexicographically last name that the old code would have chosen.
+        planted = self.backup_dir / "zzzz-evil.bundle"
+        subprocess.run(["git", "bundle", "create", str(planted), "--all"], cwd=evil_src, check=True, capture_output=True)
+        recovered = verify_or_recover_sot_repo(self._broken_ctx())
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=recovered.repo_root, capture_output=True, text=True).stdout.strip()
+        src_head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.source, capture_output=True, text=True).stdout.strip()
+        self.assertEqual(head, src_head)
+        # A correctly named, newer planted bundle with no checksum entry is refused, not used.
+        newer = self.backup_dir / "agentconfig-29991231T235959Z-deadbee.bundle"
+        shutil.copy2(planted, newer)
+        with self.assertRaisesRegex(RuntimeError, "checksum"):
+            verify_or_recover_sot_repo(self._broken_ctx())
+        self.assertTrue(real.is_file())
+
+    def test_require_signed_is_carried_through_and_unsigned_bundle_refused(self) -> None:
+        bundle = self._backup()  # source HEAD is unsigned
+        with self.assertRaisesRegex(RuntimeError, "signature"):
+            verify_or_recover_sot_repo(self._broken_ctx(require_signed=True), from_backup=bundle)
+        self.assertFalse((self.state_dir / "recovery-sot").exists())
+
+    def test_signed_bundle_recovers_and_keeps_signing_policy(self) -> None:
+        _sign_head(self.source, self.tmp_path)
+        bundle = self._backup()
+        ctx = self._broken_ctx(require_signed=True, signed_cfg_from=self.source)
+        recovered = verify_or_recover_sot_repo(ctx, from_backup=bundle)
+        self.assertTrue(recovered.require_signed)
+        gpgsign = subprocess.run(
+            ["git", "config", "--get", "commit.gpgsign"], cwd=recovered.repo_root, capture_output=True, text=True
+        ).stdout.strip()
+        self.assertNotEqual(gpgsign, "false")
+
+    def test_tarball_refused_when_signing_in_effect(self) -> None:
+        self._backup()
+        tar = sorted(self.backup_dir.glob("*.tar.gz"))[-1]
+        with self.assertRaisesRegex(RuntimeError, "bundle"):
+            verify_or_recover_sot_repo(self._broken_ctx(require_signed=True), from_backup=tar)
 
 
 if __name__ == "__main__":
