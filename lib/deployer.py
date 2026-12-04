@@ -768,6 +768,94 @@ def diff_targets(
     }
 
 
+def _snapshot_rel_ok(rel: Any) -> bool:
+    if not isinstance(rel, str) or not rel or rel.startswith("/") or "\\" in rel:
+        return False
+    parts = Path(rel).parts
+    return bool(parts) and not any(p in ("..", ".", "") for p in parts)
+
+
+def _parse_mode(raw: Any) -> int:
+    mode = int(str(raw), 8)
+    if mode & ~0o777:
+        raise ValueError(f"mode {raw!r} has bits outside 0777")
+    return mode
+
+
+def _read_snapshot_blob(snap_dir: Path, rec: dict[str, Any]) -> bytes:
+    """Read a snapshot blob, refusing anything outside snap_dir or reached via a symlink."""
+    blob = snap_dir / str(rec["snap_rel"])
+    safe_target(blob, boundary_root=snap_dir)
+    data = blob.read_bytes()
+    expected = rec.get("sha256")
+    if expected and sha256_bytes(data) != expected:
+        raise RuntimeError(f"Snapshot blob checksum mismatch: {blob}")
+    return data
+
+
+def _validate_snapshot_records(
+    ctx: RuntimeContext,
+    snap_dir: Path,
+    meta: dict[str, Any],
+) -> list[tuple[dict[str, Any], Path, Path]]:
+    """Check every snapshot record against the CURRENT targets manifest.
+
+    A record is accepted only when its id names a current target and its path is
+    exactly where that target resolves for this context. Each path must also pass
+    the ``safe_target`` boundary check, and blob/rel paths must stay inside the
+    snapshot. Any failure aborts the restore before a single byte changes.
+    """
+    expected: dict[str, tuple[Path, Path]] = {}
+    for t in load_targets_manifest(ctx.repo_root):
+        if t.get("scope", "global") == "project" and ctx.project_dir is None:
+            continue
+        try:
+            expected[str(t["id"])] = (_resolve_target_path(t, ctx), _target_boundary(t, ctx))
+        except (KeyError, ValueError):
+            continue
+
+    records = meta.get("targets", [])
+    if not isinstance(records, list):
+        raise RuntimeError("Snapshot metadata 'targets' is not a list")
+
+    plan: list[tuple[dict[str, Any], Path, Path]] = []
+    for rec in records:
+        if not isinstance(rec, dict):
+            raise RuntimeError("Snapshot record is not an object")
+        tid = str(rec.get("id", ""))
+        raw_path = rec.get("path")
+        if tid not in expected:
+            raise RuntimeError(f"Snapshot record {tid!r} does not name a current target; refusing restore")
+        dest, boundary = expected[tid]
+        if not isinstance(raw_path, str) or Path(os.path.abspath(raw_path)) != Path(os.path.abspath(dest)):
+            raise RuntimeError(
+                f"Snapshot record {tid!r} path {raw_path!r} does not match target path {dest}; refusing restore"
+            )
+        try:
+            safe_target(dest, boundary_root=boundary, allow_dir_target=True)
+            if rec.get("existed"):
+                if rec.get("is_dir"):
+                    _parse_mode(rec.get("dir_mode", "0700"))
+                    files = rec.get("files", [])
+                    if not isinstance(files, list):
+                        raise SafetyError("files is not a list")
+                    for f in files:
+                        if not isinstance(f, dict) or not _snapshot_rel_ok(f.get("rel")) or not _snapshot_rel_ok(f.get("snap_rel")):
+                            raise SafetyError(f"unsafe file entry {f!r}")
+                        _parse_mode(f.get("mode"))
+                        safe_target(dest / f["rel"], boundary_root=boundary)
+                        safe_target(snap_dir / f["snap_rel"], boundary_root=snap_dir)
+                else:
+                    if not _snapshot_rel_ok(rec.get("snap_rel")):
+                        raise SafetyError(f"unsafe snap_rel {rec.get('snap_rel')!r}")
+                    _parse_mode(rec.get("mode"))
+                    safe_target(snap_dir / rec["snap_rel"], boundary_root=snap_dir)
+        except (SafetyError, ValueError, TypeError) as exc:
+            raise RuntimeError(f"Snapshot record {tid!r} rejected: {exc}") from exc
+        plan.append((rec, dest, boundary))
+    return plan
+
+
 def restore_snapshot(
     ctx: RuntimeContext,
     snapshot_id: str | None = None,
@@ -779,6 +867,8 @@ def restore_snapshot(
         raise RuntimeError(f"No snapshots directory found at {snaps_root}")
 
     if snapshot_id:
+        if "/" in snapshot_id or "\\" in snapshot_id or snapshot_id in (".", "..") or snapshot_id.startswith("."):
+            raise RuntimeError(f"Invalid snapshot id: {snapshot_id!r}")
         snap_dir = snaps_root / snapshot_id
     else:
         candidates = sorted(d for d in snaps_root.iterdir() if d.is_dir() and (d / "snapshot.json").exists())
@@ -790,6 +880,12 @@ def restore_snapshot(
     if not meta_file.exists():
         raise RuntimeError(f"Snapshot metadata missing: {meta_file}")
     meta = parse_json(meta_file.read_text(encoding="utf-8"))
+    if not isinstance(meta, dict):
+        raise RuntimeError(f"Snapshot metadata is not an object: {meta_file}")
+
+    # snapshot.json lives in the same-UID-writable state dir, so treat every record
+    # as untrusted: validate ALL of them before deleting or writing anything.
+    plan = _validate_snapshot_records(ctx, snap_dir, meta)
 
     if take_pre_snapshot:
         all_targets = load_targets_manifest(ctx.repo_root)
@@ -798,9 +894,7 @@ def restore_snapshot(
 
     restored: list[str] = []
     removed: list[str] = []
-    for rec in meta.get("targets", []):
-        dest = Path(rec["path"])
-        boundary = ctx.project_dir if (ctx.project_dir and dest.is_relative_to(ctx.project_dir)) else ctx.home_dir
+    for rec, dest, boundary in plan:
         if not rec.get("existed"):
             if os.path.lexists(dest) and not os.path.islink(dest):
                 if dest.is_dir():
@@ -819,11 +913,11 @@ def restore_snapshot(
                     p.unlink()
             for f in rec.get("files", []):
                 fdest = dest / f["rel"]
-                data = (snap_dir / f["snap_rel"]).read_bytes()
+                data = _read_snapshot_blob(snap_dir, f)
                 atomic_write_bytes(fdest, data, mode=int(str(f["mode"]), 8), boundary_root=boundary)
             restored.append(str(dest))
         else:
-            data = (snap_dir / rec["snap_rel"]).read_bytes()
+            data = _read_snapshot_blob(snap_dir, rec)
             atomic_write_bytes(dest, data, mode=int(str(rec["mode"]), 8), boundary_root=boundary)
             restored.append(str(dest))
 
