@@ -156,6 +156,7 @@ SAFE_CREDENTIAL_REF_KEYS = frozenset(
 )
 
 _HEX_RE = re.compile(r"^(?:sha256:)?[0-9a-fA-F]{32,128}$")
+_SRI_RE = re.compile(r"^sha(?:256|384|512)-[A-Za-z0-9+/]{40,}={0,2}$")
 _SKILL_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _AT_IMPORT_RE = re.compile(r"(?:^|\s)@(?:[./~]|https?://|\[[^\]]+\]\([^)]+\))", re.MULTILINE)
 _SHELL_EXFIL_RE = re.compile(
@@ -352,11 +353,14 @@ def scan_secrets(
     threshold = float(sec_cfg.get("entropy_threshold", 4.2))
     min_len = int(sec_cfg.get("entropy_min_length", 20))
     for line in text.splitlines():
-        lower = line.lower()
-        if any(marker in lower for marker in ("sha256", "checksum", "digest", "integrity", "tools_list_sha256", "package_sha256")):
-            continue
+        # Previously any line mentioning sha256/checksum/digest/integrity was skipped wholesale,
+        # so `"token": "<secret>", "sha256": ...` on one line escaped the scan. Now only the
+        # digest tokens themselves are exempt (hex digests via _is_non_secret_token, and SRI
+        # "sha256-/sha384-/sha512-<base64>" integrity values below).
         for raw_tok in re.findall(r"[A-Za-z0-9_+/=-]{20,}", line):
             tok = raw_tok.strip("'\"")
+            if _SRI_RE.match(tok):
+                continue
             if len(tok) < min_len:
                 continue
             if is_placeholder_value(tok, pol) or _is_non_secret_token(tok):
