@@ -43,7 +43,7 @@ The architecture targets multi-harness Linux workstations anchored to the initia
 
 ### 2.1 Tier Definitions
 
-1. **Tier A — Canonical Declarative Source-of-Truth (Git-tracked in `/home/omniboot/agentconfig`)**
+1. **Tier A — Canonical Declarative Source-of-Truth (Git-tracked in the `agentconfig` checkout, e.g. `~/agentconfig`)**
    - Contains canonical rules (`canonical/rules/`), reviewed skills (`canonical/skills/`), reviewed hooks (`canonical/hooks/`), the canonical MCP registry (`canonical/mcp-registry.json` referencing `secret_ref` IDs—never raw tokens), per-harness deterministic render specs (`canonical/harnesses/`), failsafe profiles (`canonical/profiles/failsafe/`), security policies & lockfiles (`policy/`), target mapping (`targets/targets.json`), environment/secret wrappers (`wrappers/`), and the sync engine (`bin/agentcfg`).
    - Every commit and release tag is signed via SSH (`git config gpg.format ssh`) and gated by `.githooks/pre-commit`.
 

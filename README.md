@@ -162,11 +162,25 @@ Remediates corrupted state into a timestamped, non-executable `0700` quarantine 
 
 ## CLI & Wrapper Quickstart
 
+### Bootstrap a fresh clone
+
+A clone does not carry local git settings or host tools, so the pre-commit hook and commit signing are **off** until you turn them on:
+
+```bash
+bin/agentcfg-bootstrap                                   # activate .githooks/pre-commit, report missing tools, run doctor
+bin/agentcfg-bootstrap --signing-key ~/.ssh/id_ed25519   # ...and enable SSH commit/tag signing for this repo
+bin/agentcfg-bootstrap --install-timer                   # ...and install the systemd --user watch timer for this path
+```
+
+Optional tools the hook and wrappers use when present: `gitleaks`, `sops`, `age`, `bwrap` (required for `agent-env-run --untrusted` and `mcp-secret-exec --unshare-net`). Once `commit.gpgsign=true`, `agentcfg apply` refuses an unsigned HEAD or a working tree that differs from it.
+
+> **Hazards:** `agentcfg apply` writes to your real `~` unless you pass `--home <dir> --state-dir <dir>`, and `agentcfg cleanse` quarantines by default unless you pass `--dry-run`.
+
 All `agentcfg` commands accept optional global overrides before the subcommand:
 
 ```text
 python3 bin/agentcfg [--repo REPO] [--home HOME] [--state-dir STATE_DIR] \
-  [--project PROJECT] [--grok-flavor {xai,vibekit}] [--require-signed] [--json] <subcommand>
+  [--project PROJECT] [--grok-flavor {xai,vibekit}] [--require-signed] [--allow-dirty] [--json] <subcommand>
 ```
 
 ### Core `agentcfg` Commands
@@ -227,7 +241,7 @@ wrappers/agent-env-run [--home <dir>] [--repo <dir>] [--failsafe] \
 # (no session D-Bus / keyring / ssh-agent). Network stays shared unless --no-network.
 # Refuses to run if bwrap is unusable (unless --allow-unsandboxed) or if cwd contains HOME.
 
-# Inject only allowlisted secrets from gnome-keyring / sops+age under env -i:
+# Inject only allowlisted secrets from gnome-keyring / sops+age into a scrubbed environment:
 wrappers/mcp-secret-exec [--secret-ref ENV_VAR=REF]... [--unshare-net] \
   [--allow-no-netns] [--path PATH] [--repo <dir>] -- <cmd> [args...]
 # Secrets reach the child only via its environment (never argv); PATH is reset to
@@ -272,7 +286,7 @@ Ecosystem research (`#26`, verified in `#27`) benchmarked major open-source conf
 ## Repository Layout
 
 ```text
-/home/omniboot/agentconfig/
+agentconfig/
 ├── README.md                                  # Project overview, CLI quickstart & roadmap (this file)
 ├── docs/
 │   ├── CONCEPT.md                             # Full architecture, per-harness spec & threat model
@@ -282,10 +296,12 @@ Ecosystem research (`#26`, verified in `#27`) benchmarked major open-source conf
 │   └── pre-commit                             # Tracked secret, syntax, & policy gate
 ├── .github/
 │   └── workflows/
+│       ├── tests.yml                          # Unit tests + agentcfg validate on push to main and pull requests
 │       └── upstream-schema-watch.yml          # Scheduled upstream schema & release diff monitor
 ├── bin/
 │   ├── agentcfg                               # Python 3.12 CLI entrypoint (13 subcommands incl. remediate & onboard)
 │   ├── agentcfg-remediate                     # Standalone 8-stage remediation CLI + interactive ANSI TUI wizard
+│   ├── agentcfg-bootstrap                     # One-step fresh-clone setup: hook, optional signing & watch timer
 │   └── agentcfg-backup                        # Offline git bundle + tar.gz + sha256sum (+ age) helper
 ├── lib/                                       # Pure Python 3.12 stdlib engine (zero PyPI deps; optional GIR Secret)
 │   ├── __init__.py
@@ -355,7 +371,7 @@ Ecosystem research (`#26`, verified in `#27`) benchmarked major open-source conf
   - GitHub ecosystem benchmark & empirical anti-pattern audit (`#26`, `#27`).
   - Threat model, `/tmp/` & memory hardening design, `cleanse`, `failsafe`, and update-monitoring architecture ([`docs/CONCEPT.md`](docs/CONCEPT.md)).
 - [x] **Phase 1 — Host Hardening & Repo Guardrails**:
-  - Host tooling provisioned (`age` `v1.3.2`, `sops` `3.13.3`, `gitleaks` `8.30.1` in `~/.local/bin/`, GIR `gi.repository.Secret` available), SSH Git commit/tag signing + `.githooks/pre-commit` configured, `~/.gemini/` & `~/.cache/antigravity/` tightened to `0700`/`0600`, and `~/.local/tmp{,/claude}` (`0700`) + `~/.config/user-tmpfiles.d/agent-tmp.conf` active under `systemd-tmpfiles`.
+  - Repo guardrails shipped: `.githooks/pre-commit`, `bin/agentcfg-bootstrap` (activates the hook, optionally enables SSH commit/tag signing and the watch timer), and `agentcfg doctor` checks for both. **Host state is per machine and is not carried by a clone**: `core.hooksPath`, `commit.gpgsign` and the `gitleaks`/`sops`/`age` binaries must be set up on each host (see [Bootstrap a fresh clone](#bootstrap-a-fresh-clone)); `agentcfg doctor` reports what is missing. The original workstation additionally tightened `~/.gemini/` & `~/.cache/antigravity/` to `0700`/`0600` and set up `~/.local/tmp{,/claude}` (`0700`) + `~/.config/user-tmpfiles.d/agent-tmp.conf`.
 - [x] **Phase 2 — Core `agentcfg` Engine, `cleanse` & `failsafe`**:
   - Implemented Python 3.12 stdlib `bin/agentcfg` + `lib/*.py` (`validate`, `diff`, `apply --safe`, `verify`, `restore`, `cleanse`, `failsafe`, `audit-repo`, `doctor`), `wrappers/{agent-env-run,mcp-secret-exec}`, and isolated `tests/` suite.
 - [x] **Phase 3 — Canonical Catalog & Per-Harness Renderers**:

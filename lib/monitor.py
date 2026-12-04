@@ -536,6 +536,64 @@ def _check_gi_secret() -> bool:
         return False
 
 
+def _repo_hygiene_checks(ctx: RuntimeContext) -> list[tuple[str, str, str]]:
+    """Report whether the pre-commit hook and commit signing are actually active.
+
+    A fresh clone has neither: core.hooksPath and commit.gpgsign are local git
+    settings that a clone does not carry. Both are reported as warnings (with the
+    bootstrap command) rather than errors so doctor stays usable on a new host.
+    """
+    from .deployer import verify_git_head, working_tree_changes
+
+    repo = ctx.repo_root
+    if not (repo / ".git").exists():
+        return [("repo:git", "warn", f"{repo} is not a git checkout; hook and signing checks skipped")]
+
+    def cfg(*args: str) -> str:
+        res = subprocess.run(["git", "config", *args], cwd=repo, capture_output=True, text=True, check=False)
+        return res.stdout.strip() if res.returncode == 0 else ""
+
+    out: list[tuple[str, str, str]] = []
+    hint = "run bin/agentcfg-bootstrap"
+    hooks_path = cfg("--get", "core.hooksPath")
+    hook_file = repo / ".githooks" / "pre-commit"
+    hooks_active = bool(hooks_path) and Path(hooks_path if os.path.isabs(hooks_path) else repo / hooks_path).resolve() == (repo / ".githooks").resolve()
+    if hooks_active and hook_file.is_file() and os.access(hook_file, os.X_OK):
+        out.append(("repo:pre-commit-hook", "ok", f"core.hooksPath={hooks_path}"))
+    else:
+        out.append(("repo:pre-commit-hook", "warn", f"not active (core.hooksPath={hooks_path or 'unset'}); {hint}"))
+
+    gpgsign = cfg("--bool", "--get", "commit.gpgsign") == "true"
+    fmt = cfg("--get", "gpg.format") or "openpgp"
+    key = cfg("--get", "user.signingkey")
+    allowed = cfg("--get", "gpg.ssh.allowedSignersFile")
+    problems: list[str] = []
+    if not gpgsign:
+        problems.append("commit.gpgsign is not true")
+    if fmt == "ssh" and not allowed:
+        problems.append("gpg.ssh.allowedSignersFile unset (signatures cannot be verified)")
+    elif allowed and not Path(allowed).expanduser().is_file():
+        problems.append(f"allowedSignersFile {allowed} missing")
+    if gpgsign and not key:
+        problems.append("user.signingkey unset")
+    if problems:
+        out.append(("repo:commit-signing", "warn", "; ".join(problems) + f"; {hint} --signing-key <key>"))
+    else:
+        sig_ok, sig_msg = verify_git_head(ctx)
+        out.append(("repo:commit-signing", "ok" if sig_ok else "error", f"gpg.format={fmt}; HEAD: {sig_msg}"))
+
+    if gpgsign or ctx.require_signed:
+        dirty = working_tree_changes(ctx)
+        out.append(
+            (
+                "repo:working-tree",
+                "ok" if not dirty else "warn",
+                "clean" if not dirty else f"{len(dirty)} change(s) not covered by the signed HEAD; apply will refuse",
+            )
+        )
+    return out
+
+
 def doctor(ctx: RuntimeContext) -> dict[str, Any]:
     """Run local environment, tooling, permission, and integrity diagnostics."""
     from .deployer import verify_deployed
@@ -582,6 +640,9 @@ def doctor(ctx: RuntimeContext) -> dict[str, Any]:
         if p.exists() and not p.is_symlink():
             m = file_mode(p)
             add(f"dir:~/{sub}", "ok" if (m & 0o077) == 0 else "warn", f"mode {m:04o}")
+
+    for name, status, detail in _repo_hygiene_checks(ctx):
+        add(name, status, detail)
 
     verify_res = verify_deployed(ctx)
     if verify_res.get("has_manifest"):
