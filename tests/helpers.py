@@ -20,6 +20,12 @@ MCP_SECRET_EXEC_BIN = REPO_ROOT / "wrappers" / "mcp-secret-exec"
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+# Never let the host's git configuration leak into tests. A global
+# commit.gpgsign / gpg.ssh.program / user.email changes which key signs test
+# commits and makes signature tests depend on the machine they run on.
+os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+
 
 def build_isolated_env(
     home: Path,
