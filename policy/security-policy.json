@@ -30,7 +30,11 @@
       "(?i)\\bnpx\\b.*@latest\\b",
       "(?i)\\buvx\\b",
       "(?i)@latest\\b",
-      "(?i)\\b(?:curl|wget)\\b.*\\|\\s*(?:ba|da|z)?sh\\b"
+      "(?i)\\b(?:curl|wget)\\b.*\\|\\s*(?:ba|da|z)?sh\\b",
+      "(?i)\\bnpm\\s+exec\\b",
+      "(?i)\\b(?:pnpm|yarn)\\s+dlx\\b",
+      "(?i)\\bpipx\\s+run\\b",
+      "(?i)(?:^|\\s)(?:ba|da|z)?sh\\s+-c\\b"
     ],
     "banned_url_schemes": [
       "http://"
