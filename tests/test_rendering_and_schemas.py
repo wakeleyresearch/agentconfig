@@ -246,8 +246,10 @@ class RenderingAndSchemaTests(IsolatedEnvMixin, unittest.TestCase):
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(data)
 
-        agy_bin = shutil.which("agy") or str(Path.home() / ".local" / "bin" / "agy")
-        if Path(agy_bin).is_file():
+        agy_bin = shutil.which("agy") or shutil.which("agy", path=str(Path.home() / ".local" / "bin"))
+        with self.subTest("agy plugin validate --strict"):
+            if not agy_bin:
+                self.skipTest("agy not installed; strict plugin validation not covered")
             env = os.environ.copy()
             env["HOME"] = str(self.home_dir)
             proc = subprocess.run(
