@@ -12,7 +12,14 @@ import subprocess
 import unittest
 from pathlib import Path
 
-from lib.policy import base_url_allowed, check_mcp_config_object, load_security_policy
+from lib.policy import (
+    EMPTY_INPUT_SHA256,
+    base_url_allowed,
+    check_manifests_lock,
+    check_mcp_config_object,
+    check_mcp_lock_pinning,
+    load_security_policy,
+)
 from lib.paths import RuntimeContext
 from lib.remediate import audit_live_agent_processes, verify_or_recover_sot_repo
 from tests.helpers import (
@@ -267,6 +274,98 @@ class BackupRecoveryTests(IsolatedEnvMixin, unittest.TestCase):
         tar = sorted(self.backup_dir.glob("*.tar.gz"))[-1]
         with self.assertRaisesRegex(RuntimeError, "bundle"):
             verify_or_recover_sot_repo(self._broken_ctx(require_signed=True), from_backup=tar)
+
+
+REAL_A = "a" * 64
+REAL_B = "b" * 64
+REAL_C = "c" * 64
+
+
+class McpPinningTests(IsolatedEnvMixin, unittest.TestCase):
+    """A5: declared pinning controls must be enforced for every enabled server."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.policy = load_security_policy(REPO_ROOT)
+        self.venv_cmd = "~/.local/share/agentconfig/mcp-venvs/git-ro/bin/mcp-server-git"
+        self.pinned_venv = {
+            "runtime": "python-venv",
+            "venv_path": "~/.local/share/agentconfig/mcp-venvs/git-ro",
+            "package_sha256": REAL_A,
+            "tools_list_sha256": REAL_B,
+            "status": "pinned",
+        }
+
+    def _codes(self, name, srv, lock):
+        return {f.code for f in check_mcp_lock_pinning(name, srv, lock, self.policy)}
+
+    def test_enabling_template_entries_fails_validate(self) -> None:
+        repo = copy_repo_fixture(self.tmp_path / "repo")
+        reg_path = repo / "canonical" / "mcp-registry.json"
+        reg = json.loads(reg_path.read_text(encoding="utf-8"))
+        for name in ("git-ro", "sqlite-oci", "github-remote"):
+            reg["servers"][name]["enabled"] = True
+        reg_path.write_text(json.dumps(reg, indent=2), encoding="utf-8")
+        proc = run_agentcfg("validate", "--skip-agy", "--json", home=self.home_dir, state_dir=self.state_dir, repo=repo)
+        self.assertEqual(proc.returncode, 1, msg=proc.stdout + proc.stderr)
+        findings = json.loads(proc.stdout)["findings"]
+        template_hits = {f["path"].rsplit(":", 1)[-1] for f in findings if f["code"] == "TEMPLATE_LOCK_ENTRY"}
+        self.assertEqual(template_hits, {"git-ro", "sqlite-oci", "github-remote"})
+        self.assertIn("UNPINNED_OCI_IMAGE", {f["code"] for f in findings})  # empty-input digest
+
+    def test_pinned_venv_entry_passes(self) -> None:
+        srv = {"enabled": True, "transport": "stdio", "command": self.venv_cmd, "args": []}
+        self.assertEqual(self._codes("git-ro", srv, self.pinned_venv), set())
+
+    def test_denylist_bypasses_rejected(self) -> None:
+        bypasses = {
+            "npm_exec": {"command": "npm", "args": ["exec", "some-mcp@1.2.3"]},
+            "pipx_run": {"command": "pipx", "args": ["run", "some-mcp==1.2.3"]},
+            "sh_c": {"command": "sh", "args": ["-c", "some-mcp"]},
+            "path_lookup": {"command": "mcp-server-git", "args": []},
+            "dotdot_escape": {"command": "~/.local/share/agentconfig/mcp-venvs/git-ro/../../../../bin/sh", "args": []},
+            "other_venv": {"command": "~/.local/share/agentconfig/mcp-venvs/other/bin/x", "args": []},
+        }
+        for label, srv in bypasses.items():
+            with self.subTest(label=label):
+                srv = dict(srv, enabled=True, transport="stdio")
+                self.assertIn("UNPINNED_MCP_COMMAND", self._codes("git-ro", srv, self.pinned_venv))
+        for label in ("npm_exec", "pipx_run", "sh_c"):
+            with self.subTest(pattern=label):
+                findings = check_mcp_config_object(
+                    {"mcpServers": {"x": bypasses[label]}}, harness="claude-code", policy=self.policy, location="m.json"
+                )
+                self.assertIn("BANNED_MCP_PATTERN", {f.code for f in findings})
+
+    def test_missing_or_empty_hashes_rejected(self) -> None:
+        srv = {"enabled": True, "transport": "stdio", "command": self.venv_cmd, "args": []}
+        for key, val, code in (
+            ("package_sha256", None, "MISSING_PACKAGE_PIN"),
+            ("package_sha256", EMPTY_INPUT_SHA256, "MISSING_PACKAGE_PIN"),
+            ("tools_list_sha256", None, "MISSING_TOOLS_LIST_PIN"),
+            ("status", "template", "TEMPLATE_LOCK_ENTRY"),
+        ):
+            with self.subTest(key=key, val=val):
+                self.assertIn(code, self._codes("git-ro", srv, dict(self.pinned_venv, **{key: val})))
+        self.assertIn("UNPINNED_MCP_SERVER", self._codes("git-ro", srv, None))
+
+    def test_oci_digest_must_match_lock_and_not_be_empty_input(self) -> None:
+        image = f"ghcr.io/example/mcp-sqlite@sha256:{REAL_C}"
+        lock = {"runtime": "oci", "oci_image": image, "tools_list_sha256": REAL_B, "status": "pinned"}
+        base = {"enabled": True, "transport": "stdio", "command": "podman"}
+        ok = dict(base, args=["run", "--rm", "-i", "--network=none", image])
+        self.assertEqual(self._codes("sqlite-oci", ok, lock), set())
+        for label, args in {
+            "tag_only": ["run", "--rm", "-i", "ghcr.io/example/mcp-sqlite:1.0"],
+            "other_digest": ["run", "--rm", "-i", f"ghcr.io/example/mcp-sqlite@sha256:{REAL_A}"],
+            "two_images": ["run", "--rm", "-i", image, "ghcr.io/evil/x:latest"],
+        }.items():
+            with self.subTest(label=label):
+                self.assertIn("OCI_DIGEST_MISMATCH", self._codes("sqlite-oci", dict(base, args=args), lock))
+        empty = dict(lock, oci_image=f"ghcr.io/example/mcp-sqlite@sha256:{EMPTY_INPUT_SHA256}")
+        self.assertIn("UNPINNED_OCI_IMAGE", self._codes("sqlite-oci", ok, empty))
+        lock_findings = check_manifests_lock({"servers": {"sqlite-oci": empty}})
+        self.assertIn("UNPINNED_OCI_IMAGE", {f.code for f in lock_findings})
 
 
 if __name__ == "__main__":

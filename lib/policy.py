@@ -43,6 +43,10 @@ DEFAULT_POLICY: dict[str, Any] = {
             r"(?:^|\s)uvx(?:\s|$)",
             r"@latest(?:\b|$|\s|\"|')",
             r"\b(?:curl|wget)\b[^|]*\|\s*(?:sh|bash|zsh)\b",
+            r"(?i)\bnpm\s+exec\b",
+            r"(?i)\b(?:pnpm|yarn)\s+dlx\b",
+            r"(?i)\bpipx\s+run\b",
+            r"(?i)(?:^|\s)(?:ba|da|z)?sh\s+-c\b",
         ],
         "banned_url_schemes": ["http://"],
         "allow_http_localhost": False,
@@ -1002,6 +1006,123 @@ def check_mcp_server_entry(
     return findings
 
 
+EMPTY_INPUT_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+_OCI_DIGEST_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:-]*@sha256:([0-9a-f]{64})$")
+_OCI_RUNNERS = {"podman", "docker"}
+_VENV_RUNTIMES = {"python-venv", "node-prefix", "venv"}
+_REMOTE_TRANSPORTS = {"streamable_http", "streamable-http", "http", "sse"}
+
+
+def _is_real_sha256(val: Any) -> bool:
+    return isinstance(val, str) and bool(_SHA256_HEX_RE.match(val.lower())) and val.lower() != EMPTY_INPUT_SHA256
+
+
+def check_mcp_lock_pinning(
+    name: str,
+    srv_cfg: dict[str, Any],
+    lock_entry: Any,
+    policy: dict[str, Any],
+    location: str = "canonical/mcp-registry.json",
+) -> list[Finding]:
+    """Enforce the pinning controls declared in policy for one ENABLED registry server.
+
+    - The server needs a lock entry whose ``status`` is ``pinned`` (not ``template``).
+    - stdio servers are an allowlist, not a denylist: the command must be the locked
+      venv/prefix ``<allowed_venv_prefix><name>/...`` with a real ``package_sha256``,
+      or (``require_oci_digest_pin``) ``podman``/``docker`` running exactly the lock's
+      ``image@sha256:<digest>``. Anything else (``npm exec``, ``pipx run``, ``sh -c``,
+      a PATH lookup) is rejected.
+    - Every pinned entry needs a real ``tools_list_sha256``.
+    - The SHA-256 of empty input is never accepted as a hash or digest.
+    """
+    loc = f"{location}#mcp:{name}"
+    findings: list[Finding] = []
+
+    def err(code: str, msg: str) -> None:
+        findings.append(Finding(severity="error", code=code, path=loc, message=msg))
+
+    if not isinstance(lock_entry, dict):
+        err("UNPINNED_MCP_SERVER", f"Enabled MCP server '{name}' missing from policy/manifests.lock.json")
+        return findings
+    if str(lock_entry.get("status", "")).lower() != "pinned":
+        err(
+            "TEMPLATE_LOCK_ENTRY",
+            f"Enabled MCP server '{name}' has lock status {lock_entry.get('status')!r}; only 'pinned' entries with real hashes may be enabled",
+        )
+    if not _is_real_sha256(lock_entry.get("tools_list_sha256")):
+        err("MISSING_TOOLS_LIST_PIN", f"Lock entry for '{name}' needs a real tools_list_sha256")
+
+    mcp_cfg = policy.get("mcp", {})
+    transport = str(srv_cfg.get("transport") or srv_cfg.get("type") or "stdio").lower()
+    if transport in _REMOTE_TRANSPORTS:
+        return findings
+
+    cmd = srv_cfg.get("command")
+    args = [str(a) for a in (srv_cfg.get("args") or [])] if isinstance(srv_cfg.get("args"), list) else []
+    if not isinstance(cmd, str) or not cmd.strip() or len(cmd.split()) != 1:
+        err("UNPINNED_MCP_COMMAND", f"Enabled stdio server '{name}' needs a single executable path in 'command'")
+        return findings
+
+    runtime = str(lock_entry.get("runtime", "")).lower()
+    cmd_base = Path(cmd).name.lower()
+    if runtime == "oci" or cmd_base in _OCI_RUNNERS:
+        if cmd_base not in _OCI_RUNNERS:
+            err("UNPINNED_MCP_COMMAND", f"OCI server '{name}' must run via podman or docker, not {cmd!r}")
+        lock_image = str(lock_entry.get("oci_image") or "")
+        lock_match = _OCI_DIGEST_REF_RE.match(lock_image)
+        image_args = [a for a in args if "@sha256:" in a or (":" in a and "/" in a and not a.startswith("-"))]
+        if not lock_match or lock_match.group(1) == EMPTY_INPUT_SHA256:
+            err("UNPINNED_OCI_IMAGE", f"Lock entry for '{name}' needs oci_image as image@sha256:<real digest>")
+        elif mcp_cfg.get("require_oci_digest_pin", True) and image_args != [lock_image]:
+            err(
+                "OCI_DIGEST_MISMATCH",
+                f"Server '{name}' must reference exactly the locked image {lock_image!r}; found {image_args!r}",
+            )
+        return findings
+
+    if runtime not in _VENV_RUNTIMES:
+        err(
+            "UNPINNED_MCP_COMMAND",
+            f"Enabled stdio server '{name}' must use a locked venv/prefix or a digest-pinned OCI image (lock runtime {runtime!r})",
+        )
+        return findings
+    prefix = str(mcp_cfg.get("allowed_venv_prefix") or "~/.local/share/agentconfig/mcp-venvs/")
+    prefix = prefix if prefix.endswith("/") else prefix + "/"
+    srv_prefix = f"{prefix}{name}/"
+    norm_cmd = os.path.normpath(cmd)
+    if ".." in Path(cmd).parts or not norm_cmd.startswith(srv_prefix):
+        err("UNPINNED_MCP_COMMAND", f"Server '{name}' command {cmd!r} is not under {srv_prefix!r}")
+    venv_path = str(lock_entry.get("venv_path") or "")
+    if os.path.normpath(venv_path) + "/" != srv_prefix:
+        err("LOCK_VENV_MISMATCH", f"Lock venv_path {venv_path!r} for '{name}' must be {srv_prefix.rstrip('/')!r}")
+    if not _is_real_sha256(lock_entry.get("package_sha256")):
+        err("MISSING_PACKAGE_PIN", f"Lock entry for '{name}' needs a real package_sha256")
+    return findings
+
+
+def check_manifests_lock(lock: Any, location: str = "policy/manifests.lock.json") -> list[Finding]:
+    """Structural checks on every lock entry, enabled or not."""
+    findings: list[Finding] = []
+    servers = lock.get("servers", {}) if isinstance(lock, dict) else {}
+    for name, entry in servers.items() if isinstance(servers, dict) else []:
+        if not isinstance(entry, dict):
+            continue
+        status = str(entry.get("status", "")).lower()
+        if status not in ("template", "pinned"):
+            findings.append(Finding("error", "INVALID_LOCK_STATUS", f"{location}#{name}", f"status must be 'template' or 'pinned', got {status!r}"))
+        for key in ("package_sha256", "tools_list_sha256"):
+            val = entry.get(key)
+            if val is not None and not _is_real_sha256(val):
+                findings.append(Finding("error", "INVALID_LOCK_HASH", f"{location}#{name}", f"{key} is not a real SHA-256: {val!r}"))
+        if status == "pinned":
+            img = entry.get("oci_image")
+            m = _OCI_DIGEST_REF_RE.match(str(img or "")) if img else None
+            if img and (not m or m.group(1) == EMPTY_INPUT_SHA256):
+                findings.append(Finding("error", "UNPINNED_OCI_IMAGE", f"{location}#{name}", f"oci_image {img!r} is not a real digest pin"))
+    return findings
+
+
 def check_mcp_config_object(
     data: dict[str, Any],
     harness: str,
@@ -1594,17 +1715,14 @@ def validate_repo(
             lock = load_manifests_lock(repo_root)
             locked_servers = lock.get("servers", {}) if isinstance(lock, dict) else {}
             servers = reg.get("servers", {}) if isinstance(reg, dict) else {}
+            report.findings.extend(check_manifests_lock(lock))
             for srv_name, srv_cfg in servers.items():
                 if not isinstance(srv_cfg, dict):
                     continue
-                if srv_cfg.get("enabled", False) and srv_cfg.get("transport") == "stdio":
-                    if srv_name not in locked_servers:
-                        report.add(
-                            "error",
-                            "UNPINNED_MCP_SERVER",
-                            "canonical/mcp-registry.json",
-                            f"Enabled stdio MCP server '{srv_name}' missing from policy/manifests.lock.json",
-                        )
+                if srv_cfg.get("enabled", False):
+                    report.findings.extend(
+                        check_mcp_lock_pinning(srv_name, srv_cfg, locked_servers.get(srv_name), policy)
+                    )
         except FormatError:
             pass
 
