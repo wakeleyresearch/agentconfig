@@ -103,6 +103,12 @@
       "MOONSHOT_BASE_URL": [
         "https://api.moonshot.ai/v1",
         "https://api.moonshot.cn/v1"
+      ],
+      "FALCON_BASE_URL": [
+        "https://api.crowdstrike.com",
+        "https://api.us-2.crowdstrike.com",
+        "https://api.eu-1.crowdstrike.com",
+        "https://api.laggar.gcw.crowdstrike.com"
       ]
     }
   },
