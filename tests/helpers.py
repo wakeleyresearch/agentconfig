@@ -113,6 +113,19 @@ def init_git_repo(path: Path, initial_commit: bool = True) -> Path:
     return path
 
 
+def bwrap_usable() -> bool:
+    """True when bwrap exists AND can create user/pid/ipc/net namespaces on this host."""
+    if not shutil.which("bwrap"):
+        return False
+    probe = subprocess.run(
+        ["bwrap", "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-net",
+         "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--", "true"],
+        capture_output=True,
+        check=False,
+    )
+    return probe.returncode == 0
+
+
 def synth_secret(prefix: str, tail: str) -> str:
     """Construct synthetic secret tokens via concatenation so gitleaks stays clean."""
     return "".join([prefix, tail])
