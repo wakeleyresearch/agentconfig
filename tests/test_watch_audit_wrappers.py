@@ -11,6 +11,7 @@ from pathlib import Path
 
 from lib.paths import file_mode
 from tests.helpers import (
+    bwrap_usable,
     AGENTCFG_BACKUP_BIN,
     AGENT_ENV_RUN_BIN,
     MCP_SECRET_EXEC_BIN,
@@ -269,7 +270,7 @@ class WatchAuditAndWrappersTests(IsolatedEnvMixin, unittest.TestCase):
                 str(REPO_ROOT),
                 "--untrusted",
                 # --untrusted fails closed without bwrap; the env-scrub check still applies to the fallback.
-                *([] if shutil.which("bwrap") else ["--allow-unsandboxed"]),
+                *([] if bwrap_usable() else ["--allow-unsandboxed"]),
                 "--",
                 "python3",
                 "-c",

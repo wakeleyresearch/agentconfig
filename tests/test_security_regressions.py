@@ -30,6 +30,7 @@ from tests.helpers import (
     IsolatedEnvMixin,
     REPO_ROOT,
     build_isolated_env,
+    bwrap_usable,
     copy_repo_fixture,
     init_git_repo,
     run_agentcfg,
@@ -37,14 +38,7 @@ from tests.helpers import (
 
 
 def _bwrap_usable() -> bool:
-    if not shutil.which("bwrap"):
-        return False
-    probe = subprocess.run(
-        ["bwrap", "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-net",
-         "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--", "true"],
-        capture_output=True, check=False,
-    )
-    return probe.returncode == 0
+    return bwrap_usable()
 
 
 def _sign_head(repo: Path, key_dir: Path) -> Path:
