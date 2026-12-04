@@ -707,6 +707,58 @@ def check_local_model_config(
     return findings
 
 
+def base_url_allowed(value: str, allowed: list[str] | tuple[str, ...]) -> bool:
+    """Return True when ``value`` matches one allowlisted base URL exactly.
+
+    Each allowlist entry is parsed with :func:`urllib.parse.urlparse` and compared
+    component by component: scheme, exact hostname, effective port, no userinfo,
+    no query/fragment, and a path that equals the allowed path or continues it on a
+    ``/`` segment boundary. A plain string-prefix match is NOT used, because it
+    accepts ``https://api.example.com.attacker.example`` and
+    ``https://api.example.com@attacker.example``.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return False
+    try:
+        cand = urlparse(value.strip())
+        cand_port = cand.port
+    except ValueError:
+        return False
+    if cand.username is not None or cand.password is not None or "@" in cand.netloc:
+        return False
+    if cand.query or cand.fragment or ";" in cand.path or "\\" in value:
+        return False
+    cand_scheme = cand.scheme.lower()
+    cand_host = (cand.hostname or "").lower().rstrip(".")
+    if cand_scheme not in ("https", "http") or not cand_host:
+        return False
+    default_ports = {"https": 443, "http": 80}
+    cand_eff_port = cand_port if cand_port is not None else default_ports[cand_scheme]
+    cand_segments = [seg for seg in cand.path.split("/") if seg]
+    if any(seg in (".", "..") or "%2f" in seg.lower() or "%2e" in seg.lower() for seg in cand_segments):
+        return False
+    for entry in allowed or ():
+        if not isinstance(entry, str):
+            continue
+        try:
+            ref = urlparse(entry.strip())
+            ref_port = ref.port
+        except ValueError:
+            continue
+        ref_scheme = ref.scheme.lower()
+        if ref_scheme not in default_ports or ref_scheme != cand_scheme:
+            continue
+        if (ref.hostname or "").lower().rstrip(".") != cand_host:
+            continue
+        ref_eff_port = ref_port if ref_port is not None else default_ports[ref_scheme]
+        if ref_eff_port != cand_eff_port:
+            continue
+        ref_segments = [seg for seg in ref.path.split("/") if seg]
+        if cand_segments[: len(ref_segments)] == ref_segments:
+            return True
+    return False
+
+
 def _check_base_url_env(
     env_map: dict[str, Any],
     location: str,
@@ -743,7 +795,7 @@ def _check_base_url_env(
             findings.extend(check_local_model_endpoint(val, provider=prov, policy=policy, location=f"{location}:{var_name}"))
         elif upper.endswith(suffixes):
             allowed_prefixes = allowed.get(upper, [])
-            if not allowed_prefixes or not any(val.startswith(prefix) for prefix in allowed_prefixes):
+            if not base_url_allowed(val, allowed_prefixes):
                 findings.append(
                     Finding(
                         severity="error",
