@@ -46,7 +46,7 @@ Traditional configuration managers assume a benign workstation with intact confi
 |  Stage 4: Harness-Scoped Deep Cleanse          -->  quarantine/<ts>/ (0700)       |
 |  Stage 5: Canonical / Local-Gemma Apply        -->  127.0.0.1:8080 / :11434       |
 |  Stage 6: Airgapped bwrap Canary Verification                                     |
-|  Stage 7: Tamper-Evident SHA-256 Receipt       -->  receipts/<ts>-<agent>.json    |
+|  Stage 7: Checksummed SHA-256 Receipt          -->  receipts/<ts>-<agent>.json    |
 +-----------------------------------------------------------------------------------+
 ```
 
@@ -87,7 +87,7 @@ Traditional configuration managers assume a benign workstation with intact confi
 | **`4_deep_cleanse`** | **Harness-Scoped Deep Cleanse** | Runs `run_cleanse(ctx, scope="all", apply=True, harnesses={harness})` to quarantine invalid configs, broken symlinks, `0666`/`0777` files, dead-PID locks, corrupt SQLite DBs (`PRAGMA quick_check`), and poisoned memory/`Modelfile` files into `quarantine/<UTC-ts>/` (`0700`). | `~/.local/state/agentcfg/quarantine/<UTC-ts>/quarantine-manifest.json` (`0600`) |
 | **`5_canonical_apply`** | **Canonical or Local-Gemma Apply** | Deploys the requested `--profile` (`canonical`, `failsafe`, or `local-gemma`) via `apply_targets(ctx, harnesses={harness})` with `lstat()` parent checks, same-dir temp staging, `os.fsync`, and `0400`/`0444`/`0600` modes. Records `local-gemma` profile paths and `--local-model`. | Rendered live configs + updated `deployed-manifest.json` (`0600`) |
 | **`6_airgapped_canary`** | **Airgapped Canary Verification** | Validates live SHA-256 digests and file permissions via `verify_deployed(ctx, harnesses={harness})` and, when `bwrap` is installed, runs an isolated `bwrap --unshare-net --clearenv --ro-bind / /` syntax/parse canary check. | Canary verification status (`verify_ok`, `bwrap_canary_ok`) |
-| **`7_seal_and_receipt`** | **Tamper-Evident Receipt & Seal** | Writes a comprehensive JSON receipt to `~/.local/state/agentcfg/receipts/<UTC-ts>-<harness>.json` (`0600`) sealed with an overall `receipt_sha256` digest and marks the journal completed. | `~/.local/state/agentcfg/receipts/<UTC-ts>-<harness>.json` (`0600`) |
+| **`7_seal_and_receipt`** | **Checksummed Receipt & Seal** | Writes a comprehensive JSON receipt to `~/.local/state/agentcfg/receipts/<UTC-ts>-<harness>.json` (`0600`) with an overall `receipt_sha256` digest and marks the journal completed. The digest is unkeyed and stored in the receipt itself, so it detects corruption but not deliberate same-UID tampering. | `~/.local/state/agentcfg/receipts/<UTC-ts>-<harness>.json` (`0600`) |
 
 ---
 
@@ -224,7 +224,7 @@ python3 bin/agentcfg-remediate \
   --non-interactive \
   --json
 
-# Step 3: Verify deployed targets and inspect the tamper-evident receipt
+# Step 3: Verify deployed targets and inspect the checksummed receipt
 python3 bin/agentcfg verify --harness codex
 ls -la ~/.local/state/agentcfg/receipts/
 ```
