@@ -19,6 +19,7 @@ from lib.policy import (
     check_mcp_config_object,
     check_mcp_lock_pinning,
     load_security_policy,
+    scan_secrets,
 )
 from lib.paths import RuntimeContext
 from lib.remediate import audit_live_agent_processes, verify_or_recover_sot_repo
@@ -563,6 +564,86 @@ class WrapperIsolationTests(IsolatedEnvMixin, unittest.TestCase):
         net_ifaces, pid_count = proc.stdout.split()
         self.assertEqual(net_ifaces, "1")
         self.assertLess(int(pid_count), 10)
+
+
+class SmallFindingsTests(IsolatedEnvMixin, unittest.TestCase):
+    """A7: entropy-scan skip words, hook http allowlist and opt-outs, audit redaction."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.policy = load_security_policy(REPO_ROOT)
+
+    def test_entropy_scan_does_not_skip_whole_lines_with_digest_words(self) -> None:
+        secret = "Zq8" + "Lm2Xv9Rt4Kp7Wn1Bc6Hy3Jd5Fs0Ga8Qe"
+        for line in (
+            f'"api_token": "{secret}", "sha256": "{"a" * 64}"',
+            f"checksum_override={secret}",
+            f"integrity {secret}",
+        ):
+            with self.subTest(line=line):
+                self.assertIn("HIGH_ENTROPY_SECRET", {f.code for f in scan_secrets(line, "x", self.policy)})
+        benign = (
+            f'"package_sha256": "{"0123456789abcdef" * 4}"\n'
+            '"integrity": "sha512-' + "Q2xhdWRlQ29kZVRlc3RJbnRlZ3JpdHlWYWx1ZUZvclNSSXNoYTUxMkJhc2U2NA" + '=="\n'
+        )
+        self.assertEqual([f.code for f in scan_secrets(benign, "x", self.policy)], [])
+
+    def _hook_repo(self) -> Path:
+        repo = init_git_repo(self.tmp_path / "hook-repo")
+        hooks = repo / ".githooks"
+        hooks.mkdir()
+        shutil.copy2(REPO_ROOT / ".githooks" / "pre-commit", hooks / "pre-commit")
+        return repo
+
+    def _stage_and_run_hook(self, repo: Path, rel: str, content: str) -> subprocess.CompletedProcess[str]:
+        f = repo / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(content, encoding="utf-8")
+        subprocess.run(["git", "add", rel], cwd=repo, check=True)
+        env = dict(os.environ, PATH="/usr/local/bin:/usr/bin:/bin")  # keep a host gitleaks out of the result
+        try:
+            return subprocess.run(["bash", ".githooks/pre-commit"], cwd=repo, env=env, capture_output=True, text=True, check=False)
+        finally:
+            subprocess.run(["git", "rm", "-q", "--cached", rel], cwd=repo, check=True)
+            f.unlink()
+
+    def test_hook_http_allowlist_is_exact_host(self) -> None:
+        repo = self._hook_repo()
+        for url in ("http://localhost.evil.com/mcp", "http://127.0.0.1.evil.com/", "http://localhost@evil.com/"):
+            with self.subTest(url=url):
+                proc = self._stage_and_run_hook(repo, "canonical/x.json", json.dumps({"url": url}))
+                self.assertNotEqual(proc.returncode, 0, msg=proc.stderr)
+                self.assertIn("http:// URL banned", proc.stderr)
+        proc = self._stage_and_run_hook(repo, "canonical/x.json", json.dumps({"url": "http://127.0.0.1:11434/"}))
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+
+    def test_hook_has_no_line_optout_or_tests_exemption(self) -> None:
+        repo = self._hook_repo()
+        token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4"
+        for rel, content in (
+            ("notes.txt", f"token = {token}  # gitleaks:allow\n"),
+            ("tests/test_x.py", f'TOKEN = "{token}"\n'),
+        ):
+            with self.subTest(rel=rel):
+                proc = self._stage_and_run_hook(repo, rel, content)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("GitHub classic PAT", proc.stderr)
+
+    def test_process_audit_redacts_flagged_values(self) -> None:
+        leaked = "s3cr3t-" + "PayloadValue-0123456789"
+        fake_proc = self.tmp_path / "fake-proc"
+        pid_dir = fake_proc / "5151"
+        (pid_dir / "fd").mkdir(parents=True, mode=0o700)
+        (pid_dir / "cmdline").write_bytes(b"codex\x00")
+        (pid_dir / "environ").write_bytes(
+            f"LD_PRELOAD=/tmp/{leaked}.so\x00OPENAI_BASE_URL=https://user:{leaked}@evil.example/v1?k={leaked}\x00".encode()
+        )
+        os.symlink(str(self.home_dir), pid_dir / "cwd")
+        res = audit_live_agent_processes(harnesses={"codex"}, proc_root=fake_proc, policy=self.policy)
+        self.assertEqual({"LD_PRELOAD", "OPENAI_BASE_URL"}, set(res["flagged_env_vars"]))
+        dumped = json.dumps(res)
+        self.assertNotIn(leaked, dumped)
+        self.assertIn("https://evil.example/", dumped)
 
 
 if __name__ == "__main__":

@@ -751,6 +751,28 @@ def _match_process_harness(
     return matched
 
 
+def _redact_env_value(val: str, is_url: bool = False) -> str:
+    """Describe a flagged env value without storing it.
+
+    Findings end up in the journal and in receipts on disk, and flagged values can
+    carry credentials (URL userinfo, tokens in query strings, secrets glued into
+    LD_PRELOAD/NODE_OPTIONS). Keep only a length and a short SHA-256 fingerprint so
+    an investigator can correlate, plus scheme://host[:port] for URLs.
+    """
+    fp = sha256_bytes(val.encode("utf-8", errors="surrogateescape"))[:12]
+    desc = f"<redacted len={len(val)} sha256={fp}>"
+    if is_url:
+        try:
+            parsed = urlparse(val.strip())
+            scheme, host = parsed.scheme, parsed.hostname or ""
+            port = f":{parsed.port}" if parsed.port else ""
+        except ValueError:
+            scheme, host, port = "", "", ""
+        if scheme and host:
+            return f"{scheme}://{host}{port}/… {desc}"
+    return desc
+
+
 def _is_loopback_local_model_url(url_val: str) -> bool:
     v = url_val.strip()
     if not v.startswith(("http://", "https://")):
@@ -867,8 +889,8 @@ def audit_live_agent_processes(
                     "severity": "error",
                     "code": "POISONED_ENV_INJECTION",
                     "var": var_name,
-                    "value": var_val,
-                    "message": f"Dangerous dynamic injection variable {var_name}={var_val!r} in PID {pid}",
+                    "value": _redact_env_value(var_val),
+                    "message": f"Dangerous dynamic injection variable {var_name}={_redact_env_value(var_val)} in PID {pid}",
                 }
                 proc_findings.append(f_entry)
                 findings.append(f_entry)
@@ -887,8 +909,8 @@ def audit_live_agent_processes(
                             "severity": "error",
                             "code": "UNAUTHORIZED_BASE_URL",
                             "var": var_name,
-                            "value": var_val,
-                            "message": f"Unauthorized or non-loopback endpoint override {var_name}={var_val!r} in PID {pid}",
+                            "value": _redact_env_value(var_val, is_url=True),
+                            "message": f"Unauthorized or non-loopback endpoint override {var_name}={_redact_env_value(var_val, is_url=True)} in PID {pid}",
                         }
                         proc_findings.append(f_entry)
                         findings.append(f_entry)
