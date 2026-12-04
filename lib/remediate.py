@@ -656,6 +656,7 @@ def verify_or_recover_sot_repo(
         project_dir=ctx.project_dir,
         grok_flavor=ctx.grok_flavor,
         require_signed=ctx.require_signed or signing_in_effect,
+        allow_dirty=ctx.allow_dirty,
     )
     if signing_in_effect:
         sig_ok, sig_msg = verify_git_head(recovered)
@@ -1309,6 +1310,7 @@ class RemediationOrchestrator:
                 project_dir=Path(project_dir).expanduser().resolve(),
                 grok_flavor=ctx.grok_flavor,
                 require_signed=ctx.require_signed,
+                allow_dirty=ctx.allow_dirty,
             )
         self.ctx = ctx
         raw_h = harnesses if harnesses is not None else (agents if agents is not None else agent)
@@ -1672,6 +1674,7 @@ class RemediationOrchestrator:
                 project_dir=self.project_dir,
                 grok_flavor=self.ctx.grok_flavor,
                 require_signed=self.ctx.require_signed,
+                allow_dirty=self.ctx.allow_dirty,
             )
 
         raw_h = harnesses if harnesses is not None else (agents if agents is not None else agent)

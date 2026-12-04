@@ -121,7 +121,7 @@ A Python 3.12 stdlib engine (`bin/agentcfg` + `lib/*.py`, zero PyPI/third-party 
 - **Manifest, diff, audit & provenance**:
   - `agentcfg verify` & `agentcfg diff`: Validates live SHA-256 checksums and file permissions against `~/.local/state/agentcfg/deployed-manifest.json`.
   - `agentcfg audit-repo <path>`: Scans untrusted repositories before opening for `.mcp.json`, `.vscode/mcp.json`, `.claude/`, `.codex/`, `.grok/`, `.agents/{hooks,plugins,skills}.json`, and `*_BASE_URL` overrides.
-  - **Signed Git provenance & offline backup**: SSH-signed Git commits/tags (`gpg.format ssh`) plus reproducible offline `git bundle` + `tar.gz` + `sha256sum` (+ optional `age` encryption).
+  - **Signed Git provenance & offline backup**: SSH-signed Git commits/tags (`gpg.format ssh`) plus reproducible offline `git bundle` + `tar.gz` + `sha256sum` (+ optional `age` encryption). When signing is in effect (`--require-signed` or `commit.gpgsign=true`), `apply` refuses an unsigned HEAD, a missing `allowedSignersFile`, and a working tree that differs from the signed HEAD (override with `--allow-dirty`, which is recorded in the manifest).
 
 ### 2. `agentcfg cleanse` & Quarantine
 Remediates corrupted state into a timestamped, non-executable `0700` quarantine directory (`~/.local/state/agentcfg/quarantine/<UTC-ts>/`) with `chmod 0400`/`0600` and a `quarantine-manifest.json` audit log before restoring clean SoT files:
