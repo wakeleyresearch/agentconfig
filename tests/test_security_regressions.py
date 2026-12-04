@@ -23,7 +23,9 @@ from lib.policy import (
 from lib.paths import RuntimeContext
 from lib.remediate import audit_live_agent_processes, verify_or_recover_sot_repo
 from tests.helpers import (
+    AGENT_ENV_RUN_BIN,
     AGENTCFG_BACKUP_BIN,
+    MCP_SECRET_EXEC_BIN,
     IsolatedEnvMixin,
     REPO_ROOT,
     build_isolated_env,
@@ -31,6 +33,17 @@ from tests.helpers import (
     init_git_repo,
     run_agentcfg,
 )
+
+
+def _bwrap_usable() -> bool:
+    if not shutil.which("bwrap"):
+        return False
+    probe = subprocess.run(
+        ["bwrap", "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-net",
+         "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--", "true"],
+        capture_output=True, check=False,
+    )
+    return probe.returncode == 0
 
 
 def _sign_head(repo: Path, key_dir: Path) -> Path:
@@ -420,6 +433,136 @@ class SignedTreeTests(IsolatedEnvMixin, unittest.TestCase):
         proc = self._apply()
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("allowedSignersFile", proc.stdout + proc.stderr)
+
+
+class WrapperIsolationTests(IsolatedEnvMixin, unittest.TestCase):
+    """A6: agent-env-run --untrusted and mcp-secret-exec must isolate what they claim to."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.env = build_isolated_env(self.home_dir, self.state_dir)
+        self.broken_bwrap_dir = self.tmp_path / "broken-bwrap"
+        self.broken_bwrap_dir.mkdir()
+        fake = self.broken_bwrap_dir / "bwrap"
+        fake.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        fake.chmod(0o755)
+        self.project = self.home_dir / "project"
+        self.project.mkdir()
+
+    def _run_untrusted(self, *flags: str, script: str, env=None, cwd=None):
+        return subprocess.run(
+            [str(AGENT_ENV_RUN_BIN), "--home", str(self.home_dir), "--repo", str(REPO_ROOT), "--untrusted", *flags,
+             "--", "bash", "-c", script],
+            env=env or self.env, capture_output=True, text=True, check=False, cwd=cwd or self.project,
+        )
+
+    def test_untrusted_refuses_without_bwrap_unless_allowed(self) -> None:
+        env = dict(self.env, PATH=f"{self.broken_bwrap_dir}:{self.env['PATH']}")
+        proc = self._run_untrusted(script="echo RAN", env=env)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertNotIn("RAN", proc.stdout)
+        proc = self._run_untrusted("--no-network", "--allow-unsandboxed", script="echo RAN", env=env)
+        self.assertNotEqual(proc.returncode, 0)
+        proc = self._run_untrusted("--allow-unsandboxed", script="echo RAN", env=env)
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertIn("RAN", proc.stdout)
+
+    def test_untrusted_hides_host_pids_runtime_dir_and_optionally_network(self) -> None:
+        if not _bwrap_usable():
+            self.skipTest("bwrap cannot create user/pid/net namespaces on this host")
+        host_runtime = Path(self.env["XDG_RUNTIME_DIR"])
+        (host_runtime / "bus").write_text("fake session bus\n", encoding="utf-8")
+        sleeper = subprocess.Popen(["sleep", "30"])
+        try:
+            script = (
+                f"if [ -e /proc/{sleeper.pid} ]; then echo PID_VISIBLE; fi; "
+                f"if kill -0 {sleeper.pid} 2>/dev/null; then echo PID_SIGNALABLE; fi; "
+                f"if [ -e {host_runtime}/bus ]; then echo RUNTIME_VISIBLE; fi; "
+                "if [ -d /run/user ] && [ -n \"$(ls -A /run/user)\" ]; then echo RUN_USER_VISIBLE; fi; "
+                "echo XDG=$XDG_RUNTIME_DIR; "
+                "grep -c ':' /proc/net/dev"
+            )
+            proc = self._run_untrusted("--no-network", script=script)
+        finally:
+            sleeper.kill()
+            sleeper.wait()
+        self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
+        for marker in ("PID_VISIBLE", "PID_SIGNALABLE", "RUNTIME_VISIBLE", "RUN_USER_VISIBLE"):
+            self.assertNotIn(marker, proc.stdout)
+        self.assertNotIn(f"XDG={host_runtime}", proc.stdout)
+        self.assertEqual(proc.stdout.strip().splitlines()[-1], "1")  # only loopback in the net namespace
+
+    def test_untrusted_refuses_cwd_that_would_expose_home(self) -> None:
+        if not _bwrap_usable():
+            self.skipTest("bwrap cannot create user/pid/net namespaces on this host")
+        (self.home_dir / ".ssh").mkdir(mode=0o700)
+        (self.home_dir / ".ssh" / "id_test").write_text("PRIVATE\n", encoding="utf-8")
+        for cwd in (self.home_dir, self.tmp_path):
+            with self.subTest(cwd=str(cwd)):
+                proc = self._run_untrusted(script="cat ~/.ssh/id_test", cwd=cwd)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertNotIn("PRIVATE", proc.stdout)
+        proc = self._run_untrusted(script=f"cat {self.home_dir}/.ssh/id_test 2>/dev/null; echo DONE")
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertNotIn("PRIVATE", proc.stdout)
+
+    def _mock_secret_tool(self, value: str) -> Path:
+        mock = self.tmp_path / "mockbin"
+        mock.mkdir(exist_ok=True)
+        st = mock / "secret-tool"
+        st.write_text(f"#!/bin/sh\nprintf '%s' '{value}'\n", encoding="utf-8")
+        st.chmod(0o755)
+        argv_log = self.tmp_path / "env-argv.log"
+        spy = mock / "env"
+        spy.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{argv_log}'\nexec /usr/bin/env \"$@\"\n", encoding="utf-8")
+        spy.chmod(0o755)
+        return mock
+
+    def test_secret_never_in_argv_and_path_not_inherited(self) -> None:
+        secret = "tok_" + "NotInArgv0123456789abcdef"
+        mock = self._mock_secret_tool(secret)
+        env = dict(self.env, PATH=f"{mock}:{self.env['PATH']}")
+        proc = subprocess.run(
+            [str(MCP_SECRET_EXEC_BIN), "--repo", str(REPO_ROOT), "--secret-ref", "TOK=agentconfig/x", "--",
+             "/bin/sh", "-c", 'printf "%s\\n" "$TOK" "$PATH"; tr "\\0" " " < /proc/$$/cmdline'],
+            env=env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        lines = proc.stdout.splitlines()
+        self.assertEqual(lines[0], secret)
+        self.assertNotIn(str(mock), lines[1])
+        self.assertEqual(lines[1], "/usr/local/bin:/usr/bin:/bin")
+        self.assertNotIn(secret, lines[2])
+        argv_log = self.tmp_path / "env-argv.log"
+        if argv_log.exists():
+            self.assertNotIn(secret, argv_log.read_text(encoding="utf-8"))
+
+    def test_unshare_net_fails_closed_without_bwrap(self) -> None:
+        env = dict(self.env, PATH=f"{self.broken_bwrap_dir}:{self.env['PATH']}")
+        proc = subprocess.run(
+            [str(MCP_SECRET_EXEC_BIN), "--repo", str(REPO_ROOT), "--unshare-net", "--", "/bin/echo", "RAN"],
+            env=env, capture_output=True, text=True, check=False,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertNotIn("RAN", proc.stdout)
+        proc = subprocess.run(
+            [str(MCP_SECRET_EXEC_BIN), "--repo", str(REPO_ROOT), "--unshare-net", "--allow-no-netns", "--", "/bin/echo", "RAN"],
+            env=env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+
+    def test_unshare_net_isolates_network_and_pids(self) -> None:
+        if not _bwrap_usable():
+            self.skipTest("bwrap cannot create user/pid/net namespaces on this host")
+        proc = subprocess.run(
+            [str(MCP_SECRET_EXEC_BIN), "--repo", str(REPO_ROOT), "--unshare-net", "--",
+             "/bin/sh", "-c", "grep -c ':' /proc/net/dev; ls /proc | grep -c '^[0-9]'"],
+            env=self.env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        net_ifaces, pid_count = proc.stdout.split()
+        self.assertEqual(net_ifaces, "1")
+        self.assertLess(int(pid_count), 10)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,12 @@
 set -euo pipefail
 
 # agent-env-run — Enforces umask 0077, two-tier 0700 temp dirs, optional --failsafe, and optional --untrusted bwrap isolation.
+#
+# --untrusted runs the command in bwrap with its own user, PID, IPC, UTS and (where available) cgroup
+# namespaces, a throwaway HOME, a private XDG_RUNTIME_DIR, and /run/user hidden (no session D-Bus,
+# keyring or ssh-agent sockets). The network is SHARED unless --no-network is given, because most
+# harnesses need their model API. If bwrap cannot create namespaces, --untrusted refuses to run
+# unless --allow-unsandboxed is given (then it falls back to an env-scrubbed process with a throwaway HOME).
 
 umask 0077
 
@@ -10,12 +16,19 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 HOME_OVERRIDE=""
 FAILSAFE=0
 UNTRUSTED=0
-REQUIRE_BWRAP=0
+REQUIRE_BWRAP=1
 RW_CWD=0
+NO_NETWORK=0
 
 usage() {
   cat <<'EOF' >&2
-Usage: agent-env-run [--home <dir>] [--repo <dir>] [--failsafe] [--untrusted] [--require-bwrap] [--rw-cwd] -- <command> [args...]
+Usage: agent-env-run [--home <dir>] [--repo <dir>] [--failsafe] [--untrusted] [--no-network]
+                     [--allow-unsandboxed] [--rw-cwd] -- <command> [args...]
+
+  --untrusted          run inside a bwrap sandbox (see header comment for what is isolated)
+  --no-network         with --untrusted, also unshare the network namespace (loopback only)
+  --allow-unsandboxed  with --untrusted, fall back to env scrub + throwaway HOME if bwrap is unusable
+  --require-bwrap      accepted for compatibility; this is now the default
 EOF
 }
 
@@ -39,6 +52,14 @@ while [ "$#" -gt 0 ]; do
       ;;
     --require-bwrap)
       REQUIRE_BWRAP=1
+      shift
+      ;;
+    --allow-unsandboxed)
+      REQUIRE_BWRAP=0
+      shift
+      ;;
+    --no-network)
+      NO_NETWORK=1
       shift
       ;;
     --rw-cwd)
@@ -242,10 +263,25 @@ if [ "$UNTRUSTED" -eq 1 ]; then
     )
   fi
 
-  if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / --dev /dev --proc /proc -- true >/dev/null 2>&1; then
-    CWD_PATH="$(pwd)"
+  if command -v bwrap >/dev/null 2>&1 && bwrap --unshare-user --unshare-pid --unshare-ipc --ro-bind / / --dev /dev --proc /proc -- true >/dev/null 2>&1; then
+    CWD_PATH="$(pwd -P)"
+    case "$TARGET_HOME/" in
+      "$CWD_PATH"/*|"$CWD_PATH//")
+        # The cwd is bound after the throwaway HOME, so binding HOME or an ancestor of it would
+        # re-expose the real home directory (~/.ssh, harness auth files) inside the sandbox.
+        echo "agent-env-run: --untrusted refuses to run with cwd $CWD_PATH, which contains HOME;" \
+          "cd into the project directory first" >&2
+        exit 1
+        ;;
+    esac
+    SANDBOX_RUNTIME="$SESSION_TMP/runtime"
+    install -d -m 0700 "$SANDBOX_RUNTIME"
     BWRAP_ARGS=(
       --unshare-user
+      --unshare-pid
+      --unshare-ipc
+      --unshare-uts
+      --unshare-cgroup-try
       --die-with-parent
       --clearenv
       --ro-bind / /
@@ -253,6 +289,19 @@ if [ "$UNTRUSTED" -eq 1 ]; then
       --proc /proc
       --tmpfs /tmp
       --tmpfs /dev/shm
+    )
+    if [ "$NO_NETWORK" -eq 1 ]; then
+      BWRAP_ARGS+=(--unshare-net)
+    fi
+    # Hide per-user runtime sockets (session D-Bus, gnome-keyring, ssh-agent, gpg-agent, pipewire...).
+    if [ -d /run/user ]; then
+      BWRAP_ARGS+=(--tmpfs /run/user)
+    fi
+    case "$RUNTIME_BASE" in
+      /run/user/*|/tmp|/tmp/*|"$TARGET_HOME"|"$TARGET_HOME"/*) ;;
+      *) [ -d "$RUNTIME_BASE" ] && BWRAP_ARGS+=(--tmpfs "$RUNTIME_BASE") ;;
+    esac
+    BWRAP_ARGS+=(
       --bind "$ISO_HOME" "$TARGET_HOME"
       --bind "$SESSION_TMP" "$SESSION_TMP"
     )
@@ -265,16 +314,23 @@ if [ "$UNTRUSTED" -eq 1 ]; then
       k="${kv%%=*}"
       v="${kv#*=}"
       [ "$k" = "HOME" ] && v="$TARGET_HOME"
+      [ "$k" = "XDG_RUNTIME_DIR" ] && v="$SANDBOX_RUNTIME"
       BWRAP_ARGS+=(--setenv "$k" "$v")
     done
     bwrap "${BWRAP_ARGS[@]}" -- "${CMD[@]}"
     exit $?
   else
     if [ "$REQUIRE_BWRAP" -eq 1 ]; then
-      echo "agent-env-run: bwrap sandbox required (--require-bwrap) but unavailable/blocked on this host" >&2
+      echo "agent-env-run: --untrusted needs a bwrap sandbox, but bwrap is missing or cannot create" \
+        "namespaces on this host; refusing to run (pass --allow-unsandboxed to fall back to an env scrub only)" >&2
       exit 1
     fi
-    echo "agent-env-run: [warn] bwrap userns unavailable on host; falling back to isolated HOME + env scrub" >&2
+    if [ "$NO_NETWORK" -eq 1 ]; then
+      echo "agent-env-run: --no-network cannot be honoured without bwrap; refusing to run" >&2
+      exit 1
+    fi
+    echo "agent-env-run: [warn] --allow-unsandboxed: bwrap unavailable; running with throwaway HOME + env scrub only" \
+      "(host PIDs, network, IPC and /run/user remain reachable)" >&2
     env -i "${ENV_KEEP[@]}" "${CMD[@]}"
     exit $?
   fi

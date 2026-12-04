@@ -268,6 +268,8 @@ class WatchAuditAndWrappersTests(IsolatedEnvMixin, unittest.TestCase):
                 "--repo",
                 str(REPO_ROOT),
                 "--untrusted",
+                # --untrusted fails closed without bwrap; the env-scrub check still applies to the fallback.
+                *([] if shutil.which("bwrap") else ["--allow-unsandboxed"]),
                 "--",
                 "python3",
                 "-c",
