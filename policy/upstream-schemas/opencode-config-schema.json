@@ -14,8 +14,7 @@
     "model": {
       "anyOf": [
         {
-          "type": "string",
-          "pattern": "^[^/#]+\\/[^#]+(?:#[^#]+)?$"
+          "$ref": "#/$defs/Config.ModelShort"
         },
         {
           "type": "object",
@@ -83,6 +82,10 @@
       "type": "string",
       "description": "IANA time zone for schedules, e.g. America/Los_Angeles. Defaults to the server's local zone"
     },
+    "automations": {
+      "type": "boolean",
+      "description": "Run prompts, shell commands or Code Mode actions on a timer, on a cron schedule, or on push events from connected MCP servers. Defaults to true; set false to disable."
+    },
     "permissions": {
       "$ref": "#/$defs/Permission.Ruleset",
       "description": "Ordered tool permission rules applied to agent tool use"
@@ -97,6 +100,8 @@
             "enum": [
               "provider.use",
               "tool.use",
+              "experimental.tool.auto",
+              "experimental.permission.save",
               "integration.connect",
               "integration.use",
               "mcp.use",
@@ -320,6 +325,9 @@
           "type": "boolean",
           "description": "Enable automatic compaction when context is full (default: true)"
         },
+        "background": {
+          "type": "boolean"
+        },
         "keep": {
           "type": "object",
           "properties": {
@@ -503,13 +511,7 @@
         "todo": {
           "type": "boolean"
         },
-        "background_compaction": {
-          "type": "boolean"
-        },
         "media_blob": {
-          "type": "boolean"
-        },
-        "schedules": {
           "type": "boolean"
         },
         "artifacts": {
@@ -518,8 +520,83 @@
         "console_watches": {
           "type": "boolean"
         },
-        "mcp_events": {
+        "model_speeds": {
           "type": "boolean"
+        },
+        "full_codemode": {
+          "type": "boolean"
+        },
+        "codemode_agents": {
+          "type": "boolean"
+        },
+        "machines": {
+          "type": "boolean"
+        },
+        "home_memory": {
+          "type": "boolean"
+        },
+        "project_overlay": {
+          "type": "boolean"
+        },
+        "opencode_api": {
+          "type": "boolean"
+        },
+        "mcp_skills": {
+          "type": "boolean"
+        },
+        "compaction_jobs": {
+          "type": "boolean"
+        },
+        "sqlite_fts": {
+          "type": "boolean"
+        },
+        "google_ai_plan": {
+          "type": "boolean"
+        },
+        "browser_stream_tunnel": {
+          "type": "boolean"
+        },
+        "video_generate": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "model": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Config.ModelShort"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "providerID": {
+                          "type": "string",
+                          "pattern": "^[^/#]+$"
+                        },
+                        "model": {
+                          "type": "string",
+                          "pattern": "^[^#]+$"
+                        },
+                        "variant": {
+                          "type": "string",
+                          "pattern": "^[^#]+$"
+                        }
+                      },
+                      "required": [
+                        "providerID",
+                        "model"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
         },
         "part_rows": {
           "type": "boolean"
@@ -535,8 +612,7 @@
                 "model": {
                   "anyOf": [
                     {
-                      "type": "string",
-                      "pattern": "^[^/#]+\\/[^#]+(?:#[^#]+)?$"
+                      "$ref": "#/$defs/Config.ModelShort"
                     },
                     {
                       "type": "object",
@@ -595,6 +671,8 @@
                 "enum": [
                   "provider.use",
                   "tool.use",
+                  "experimental.tool.auto",
+                  "experimental.permission.save",
                   "integration.connect",
                   "integration.use",
                   "mcp.use",
@@ -1660,6 +1738,10 @@
       ],
       "additionalProperties": false
     },
+    "Config.ModelShort": {
+      "type": "string",
+      "pattern": "^[^/#]+\\/[^#]+(?:#[^#]+)?$"
+    },
     "Permission.Effect": {
       "type": "string",
       "enum": [
@@ -1700,8 +1782,7 @@
         "model": {
           "anyOf": [
             {
-              "type": "string",
-              "pattern": "^[^/#]+\\/[^#]+(?:#[^#]+)?$"
+              "$ref": "#/$defs/Config.ModelShort"
             },
             {
               "type": "object",
@@ -1844,7 +1925,7 @@
         "auto",
         "2026-07-28"
       ],
-      "description": "MCP protocol negotiation. \"legacy\" (default) opens with the initialize handshake and speaks protocol revisions up to 2025-11-25. \"auto\" probes for the 2026-07-28 revision and falls back to legacy when the server does not support it. \"2026-07-28\" requires that revision and fails otherwise."
+      "description": "MCP protocol negotiation. \"auto\" (default) probes for the 2026-07-28 revision and falls back to legacy when the server does not support it. \"legacy\" opens with the initialize handshake and speaks protocol revisions up to 2025-11-25. \"2026-07-28\" requires that revision and fails otherwise."
     },
     "Mcp.LocalConfigEncoded": {
       "type": "object",
@@ -2026,8 +2107,7 @@
         "model": {
           "anyOf": [
             {
-              "type": "string",
-              "pattern": "^[^/#]+\\/[^#]+(?:#[^#]+)?$"
+              "$ref": "#/$defs/Config.ModelShort"
             },
             {
               "type": "object",
@@ -2250,6 +2330,9 @@
         "cacheFormat": {
           "$ref": "#/$defs/Model.CacheFormat"
         },
+        "requireSignature": {
+          "type": "boolean"
+        },
         "mediaInput": {
           "$ref": "#/$defs/Model.MediaInput"
         }
@@ -2450,7 +2533,11 @@
           "enum": [
             "chat",
             "decision",
-            "image"
+            "image",
+            "video",
+            "realtime",
+            "embedding",
+            "transcription"
           ]
         },
         {
@@ -2485,10 +2572,16 @@
         "cacheFormat": {
           "$ref": "#/$defs/Model.CacheFormat"
         },
+        "requireSignature": {
+          "type": "boolean"
+        },
         "supportsThinkingBlockBinding": {
           "type": "boolean"
         },
         "supportsEffortUpdates": {
+          "type": "boolean"
+        },
+        "supportsSystemUpdates": {
           "type": "boolean"
         },
         "mediaInput": {
