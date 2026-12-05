@@ -11,6 +11,7 @@ from pathlib import Path
 
 from lib.paths import file_mode
 from tests.helpers import (
+    bwrap_usable,
     AGENTCFG_BACKUP_BIN,
     AGENT_ENV_RUN_BIN,
     MCP_SECRET_EXEC_BIN,
@@ -268,6 +269,8 @@ class WatchAuditAndWrappersTests(IsolatedEnvMixin, unittest.TestCase):
                 "--repo",
                 str(REPO_ROOT),
                 "--untrusted",
+                # --untrusted fails closed without bwrap; the env-scrub check still applies to the fallback.
+                *([] if bwrap_usable() else ["--allow-unsandboxed"]),
                 "--",
                 "python3",
                 "-c",
@@ -355,9 +358,12 @@ class WatchAuditAndWrappersTests(IsolatedEnvMixin, unittest.TestCase):
         self.assertNotIn("UNRELATED_AMBIENT_SECRET", st_child_env)
 
         # 3. Also test real SOPS+age decryption fallback when age-keygen & sops binaries exist.
-        age_keygen = shutil.which("age-keygen") or "/home/omniboot/.local/bin/age-keygen"
-        sops_bin = shutil.which("sops") or "/home/omniboot/.local/bin/sops"
-        if Path(age_keygen).is_file() and Path(sops_bin).is_file():
+        user_bin = str(Path.home() / ".local" / "bin")
+        age_keygen = shutil.which("age-keygen") or shutil.which("age-keygen", path=user_bin)
+        sops_bin = shutil.which("sops") or shutil.which("sops", path=user_bin)
+        with self.subTest("sops+age secret_ref resolution"):
+            if not (age_keygen and sops_bin):
+                self.skipTest("sops and/or age-keygen not installed; sops+age secret_ref fallback not covered")
             temp_repo = copy_repo_fixture(self.tmp_path / "sops-repo")
             age_key_file = self.tmp_path / "age-keys.txt"
             kg = subprocess.run([age_keygen, "-o", str(age_key_file)], capture_output=True, text=True, check=True)

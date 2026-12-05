@@ -119,7 +119,21 @@ def walk_config_values(obj, rel: str, errors: list[str]) -> None:
             walk_config_values(item, rel, errors)
 
 HTTP_URL_RE = re.compile(r"http://([^\s\"'`,)>]+)", re.IGNORECASE)
-LOCAL_HTTP_HOSTS = ("127.0.0.1", "localhost", "[::1]", "json-schema.org", "schemas.openxmlformats.org")
+LOCAL_HTTP_HOSTS = {"127.0.0.1", "localhost", "::1", "json-schema.org", "schemas.openxmlformats.org"}
+
+
+def is_allowed_http_url(url: str) -> bool:
+    """Exact-hostname allowlist (a prefix match let localhost.evil.com through)."""
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(url)
+        parts.port  # raises ValueError on a malformed port
+    except ValueError:
+        return False
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        return False
+    return (parts.hostname or "").lower().rstrip(".") in LOCAL_HTTP_HOSTS
 
 def is_invisible_char(ch: str) -> bool:
     cp = ord(ch)
@@ -207,13 +221,14 @@ for rel in paths:
         or rel.startswith("policy/upstream-schemas/")
     )
 
+    # No per-line opt-out marker and no tests/ exemption: tests build synthetic tokens by
+    # concatenation (tests/helpers.py synth_secret), so a literal match is a real finding.
+    # (gitleaks itself still honours its own allow comments when it runs above.)
     for label, rx in SECRET_PATTERNS:
         if rel == ".githooks/pre-commit":
             continue
-        if rel.startswith("tests/") and label not in {"age private key", "PEM private key"}:
-            continue
         for idx, line in enumerate(text.splitlines(), 1):
-            if "ENC[AES256_GCM," in line or "gitleaks:allow" in line:
+            if "ENC[AES256_GCM," in line:
                 continue
             if rx.search(line):
                 errors.append(f"{rel}:{idx}: potential {label} detected")
@@ -257,9 +272,9 @@ for rel in paths:
 
         for idx, line in enumerate(text.splitlines(), 1):
             for um in HTTP_URL_RE.finditer(line):
-                host = um.group(1).split("/", 1)[0].lower()
-                if not any(host.startswith(ok) for ok in LOCAL_HTTP_HOSTS):
-                    errors.append(f"{rel}:{idx}: unencrypted remote http:// URL banned in config ({host})")
+                if not is_allowed_http_url("http://" + um.group(1)):
+                    shown = um.group(1).split("/", 1)[0].lower()
+                    errors.append(f"{rel}:{idx}: unencrypted remote http:// URL banned in config ({shown})")
                     break
 
 if errors:

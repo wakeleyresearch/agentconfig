@@ -97,6 +97,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Explicitly disambiguate ~/.grok/ flavor",
     )
     parser.add_argument("--require-signed", action="store_true", help="Require verified signed git HEAD")
+    parser.add_argument(
+        "--allow-dirty",
+        action="store_true",
+        help="Deploy even if the working tree differs from the verified signed HEAD (recorded in the manifest)",
+    )
 
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument("--interactive", action="store_true", help="Launch interactive ANSI TUI wizard")
@@ -207,6 +212,7 @@ def main(argv: list[str] | None = None) -> int:
             project=args.project,
             grok_flavor=args.grok_flavor,
             require_signed=bool(args.require_signed),
+            allow_dirty=bool(args.allow_dirty),
         )
 
         if args.status:

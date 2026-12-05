@@ -74,6 +74,12 @@ def _add_common_flags(parser: argparse.ArgumentParser, suppress_defaults: bool =
         **kw,
     )
     parser.add_argument("--require-signed", action="store_true", help="Require verified signed git HEAD", **jkw)
+    parser.add_argument(
+        "--allow-dirty",
+        action="store_true",
+        help="Deploy even if the working tree differs from the verified signed HEAD (recorded in the manifest)",
+        **jkw,
+    )
     parser.add_argument("--json", action="store_true", help="Emit JSON output", **jkw)
 
 
@@ -244,6 +250,7 @@ def main(argv: list[str] | None = None) -> int:
             project=getattr(args, "project", None),
             grok_flavor=getattr(args, "grok_flavor", None),
             require_signed=bool(getattr(args, "require_signed", False)),
+            allow_dirty=bool(getattr(args, "allow_dirty", False)),
         )
 
         cmd = args.command

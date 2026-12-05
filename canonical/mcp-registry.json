@@ -106,6 +106,55 @@
         "gemini-cli",
         "opencode"
       ]
+    },
+    "falcon-mcp": {
+      "enabled": false,
+      "description": "CrowdStrike Falcon MCP server (falcon-mcp, read-only tool surface) from a locked Python venv; API client credentials via secret_ref only",
+      "transport": "stdio",
+      "command": "~/.local/share/agentconfig/mcp-venvs/falcon-mcp/bin/falcon-mcp",
+      "args": [
+        "--read-only",
+        "--modules",
+        "detections,hosts,intel"
+      ],
+      "cwd": null,
+      "url": null,
+      "headers": {},
+      "bearer_token_env_var": null,
+      "env": {
+        "FALCON_BASE_URL": "https://api.crowdstrike.com",
+        "FALCON_MCP_TRANSPORT": "stdio"
+      },
+      "secret_refs": [
+        {
+          "env_var": "FALCON_CLIENT_ID",
+          "secret_ref": "agentconfig/falcon_client_id"
+        },
+        {
+          "env_var": "FALCON_CLIENT_SECRET",
+          "secret_ref": "agentconfig/falcon_client_secret"
+        }
+      ],
+      "wrap_with_secret_exec": true,
+      "unshare_net": false,
+      "timeout_ms": 10000,
+      "tool_timeout_ms": 60000,
+      "enabled_tools": [],
+      "disabled_tools": [],
+      "targets": [
+        "antigravity",
+        "gemini-cli",
+        "codex",
+        "claude-code",
+        "copilot",
+        "kimi-code",
+        "grok",
+        "opencode",
+        "cursor",
+        "devin",
+        "cline",
+        "goose"
+      ]
     }
   }
 }

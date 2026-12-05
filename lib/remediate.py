@@ -37,7 +37,7 @@ from .paths import (
     sha256_bytes,
     sha256_file,
 )
-from .policy import DEFAULT_POLICY, is_placeholder_value, load_security_policy, scan_secrets
+from .policy import DEFAULT_POLICY, base_url_allowed, is_placeholder_value, load_security_policy, scan_secrets
 from .render import load_targets_manifest, normalize_harness
 
 
@@ -455,44 +455,70 @@ def _check_repo_integrity(ctx: RuntimeContext) -> tuple[bool, str]:
     return True, "ok"
 
 
+_BACKUP_NAME_RE = re.compile(r"^agentconfig-(\d{8}T\d{6}Z)-[0-9a-f]{4,40}\.(bundle|tar\.gz)$")
+
+
+def _backup_sort_key(p: Path) -> tuple[str, int]:
+    m = _BACKUP_NAME_RE.match(p.name)
+    stamp = m.group(1) if m else ""
+    # Prefer a git .bundle over a tar.gz of the same stamp: only a bundle carries commit signatures.
+    return (stamp, 1 if p.name.endswith(".bundle") else 0)
+
+
 def _find_latest_backup_bundle(ctx: RuntimeContext, explicit_backup: str | Path | None = None) -> Path | None:
+    """Pick the newest backup written by bin/agentcfg-backup.
+
+    Only files named ``agentconfig-<UTC stamp>-<sha>.{bundle,tar.gz}`` are considered,
+    and the newest is chosen by the stamp in the name across ALL search directories
+    (not by lexicographic order within the first directory that has any file). A
+    planted file still has to pass the mandatory checksum and, when signing is in
+    effect, signature verification of the bundle HEAD.
+    """
     if explicit_backup is not None:
         bp = Path(explicit_backup).expanduser().resolve()
         if bp.is_file():
             return bp
         if bp.is_dir():
-            bundles = sorted(bp.glob("*.bundle"))
-            if bundles:
-                return bundles[-1]
-            tars = sorted(bp.glob("*.tar.gz"))
-            if tars:
-                return tars[-1]
+            cands = [c for c in bp.iterdir() if c.is_file() and _BACKUP_NAME_RE.match(c.name)]
+            if cands:
+                return max(cands, key=_backup_sort_key)
         raise FileNotFoundError(f"Backup bundle not found at {bp}")
 
-    search_dirs: list[Path] = []
+    search_dirs: list[Path] = [
+        ctx.state_dir / "backups",
+        ctx.home_dir / ".local" / "share" / "agentconfig" / "backups",
+        Path.home() / ".local" / "share" / "agentconfig" / "backups",
+    ]
     env_dir = os.environ.get("AGENTCFG_BACKUP_DIR")
     if env_dir:
         search_dirs.append(Path(env_dir).expanduser().resolve())
-    search_dirs.append(ctx.home_dir / ".local" / "share" / "agentconfig" / "backups")
-    search_dirs.append(ctx.state_dir / "backups")
-    search_dirs.append(Path.home() / ".local" / "share" / "agentconfig" / "backups")
 
+    cands: list[Path] = []
     for d in search_dirs:
         if not d.is_dir():
             continue
-        bundles = sorted(d.glob("*.bundle"))
-        if bundles:
-            return bundles[-1]
-        tars = sorted(d.glob("*.tar.gz"))
-        if tars:
-            return tars[-1]
-    return None
+        cands.extend(c for c in d.iterdir() if c.is_file() and not c.is_symlink() and _BACKUP_NAME_RE.match(c.name))
+    if not cands:
+        return None
+    return max(cands, key=_backup_sort_key)
 
 
-def _verify_backup_checksum_if_present(bundle_path: Path) -> None:
-    sha_file = bundle_path.with_suffix(".sha256")
+def _checksum_file_for(bundle_path: Path) -> Path:
+    name = bundle_path.name
+    for suffix in (".tar.gz.age", ".tar.gz", ".bundle"):
+        if name.endswith(suffix):
+            return bundle_path.with_name(name[: -len(suffix)] + ".sha256")
+    return bundle_path.with_suffix(".sha256")
+
+
+def _verify_backup_checksum(bundle_path: Path) -> str:
+    """Require a matching SHA-256 line for the bundle; raise when missing or mismatched."""
+    sha_file = _checksum_file_for(bundle_path)
     if not sha_file.is_file():
-        return
+        raise RuntimeError(
+            f"Refusing backup {bundle_path.name}: checksum file {sha_file.name} is missing "
+            "(bin/agentcfg-backup always writes one)"
+        )
     actual = sha256_file(bundle_path)
     for line in sha_file.read_text(encoding="utf-8", errors="ignore").splitlines():
         parts = line.strip().split()
@@ -502,13 +528,39 @@ def _verify_backup_checksum_if_present(bundle_path: Path) -> None:
                 raise RuntimeError(
                     f"Backup bundle SHA-256 mismatch for {bundle_path.name}: expected {expected}, got {actual}"
                 )
+            return actual
+    raise RuntimeError(f"Refusing backup {bundle_path.name}: no entry for it in {sha_file.name}")
+
+
+def _git_config_get(repo: Path, key: str) -> str:
+    # A broken repo may have lost .git; then fall back to the user's global config
+    # rather than letting git walk up into some unrelated parent repository.
+    scope = [] if (repo / ".git").exists() else ["--global"]
+    try:
+        res = subprocess.run(
+            ["git", "config", *scope, "--get", key],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return ""
+    return res.stdout.strip() if res.returncode == 0 else ""
 
 
 def verify_or_recover_sot_repo(
     ctx: RuntimeContext,
     from_backup: str | Path | None = None,
 ) -> RuntimeContext:
-    """Verify SoT repo integrity or recover from a verified git .bundle into ctx.state_dir / 'recovery-sot' (0700)."""
+    """Verify SoT repo integrity or recover from a verified git .bundle into ctx.state_dir / 'recovery-sot' (0700).
+
+    Recovery is held to the same bar as the normal path: the backup's SHA-256 must
+    match its checksum file, and when signing is in effect (``require_signed`` or
+    ``commit.gpgsign=true`` in the source repo) the recovered HEAD must pass
+    ``verify_git_head`` with the source repo's ``gpg.ssh.allowedSignersFile``. A
+    tar.gz carries no signatures, so it is refused when signing is in effect.
+    """
     repo_ok, reason = _check_repo_integrity(ctx)
     if repo_ok and from_backup is None:
         return ctx
@@ -519,7 +571,18 @@ def verify_or_recover_sot_repo(
             f"SoT repository integrity check failed ({reason}) and no backup bundle found for recovery"
         )
 
-    _verify_backup_checksum_if_present(bundle_path)
+    _verify_backup_checksum(bundle_path)
+
+    signing_cfg = {
+        key: _git_config_get(ctx.repo_root, key)
+        for key in ("commit.gpgsign", "gpg.format", "gpg.ssh.allowedSignersFile")
+    }
+    signing_in_effect = ctx.require_signed or signing_cfg["commit.gpgsign"].lower() == "true"
+    if signing_in_effect and not bundle_path.name.endswith(".bundle"):
+        raise RuntimeError(
+            f"Refusing to recover from {bundle_path.name}: commit signing is in effect and only a git "
+            ".bundle carries a verifiable signed HEAD"
+        )
 
     ensure_safe_dir(ctx.state_dir, mode=0o700)
     recovery_root = ctx.state_dir / "recovery-sot"
@@ -578,23 +641,29 @@ def verify_or_recover_sot_repo(
                     cwd=recovery_root,
                     check=True,
                 )
-        subprocess.run(
-            ["git", "config", "commit.gpgsign", "false"],
-            cwd=recovery_root,
-            capture_output=True,
-            check=False,
-        )
+        # Carry the source repo's signing configuration into the recovered clone so
+        # verify_git_head applies the same policy (never force commit.gpgsign off).
+        for key, val in signing_cfg.items():
+            if val:
+                subprocess.run(["git", "config", key, val], cwd=recovery_root, capture_output=True, check=False)
 
     os.chmod(recovery_root, 0o700)
-    return RuntimeContext(
+    recovered = RuntimeContext(
         repo_root=recovery_root.resolve(),
         home_dir=ctx.home_dir,
         state_dir=ctx.state_dir,
         runtime_dir=ctx.runtime_dir,
         project_dir=ctx.project_dir,
         grok_flavor=ctx.grok_flavor,
-        require_signed=False,
+        require_signed=ctx.require_signed or signing_in_effect,
+        allow_dirty=ctx.allow_dirty,
     )
+    if signing_in_effect:
+        sig_ok, sig_msg = verify_git_head(recovered)
+        if not sig_ok:
+            shutil.rmtree(recovery_root, ignore_errors=True)
+            raise RuntimeError(f"Recovered backup {bundle_path.name} failed signature verification: {sig_msg}")
+    return recovered
 
 
 def _collect_ancestor_pids(proc_root: Path) -> set[int]:
@@ -680,6 +749,28 @@ def _match_process_harness(
     if requested_harnesses is not None and matched not in requested_harnesses and matched != "mcp":
         return None
     return matched
+
+
+def _redact_env_value(val: str, is_url: bool = False) -> str:
+    """Describe a flagged env value without storing it.
+
+    Findings end up in the journal and in receipts on disk, and flagged values can
+    carry credentials (URL userinfo, tokens in query strings, secrets glued into
+    LD_PRELOAD/NODE_OPTIONS). Keep only a length and a short SHA-256 fingerprint so
+    an investigator can correlate, plus scheme://host[:port] for URLs.
+    """
+    fp = sha256_bytes(val.encode("utf-8", errors="surrogateescape"))[:12]
+    desc = f"<redacted len={len(val)} sha256={fp}>"
+    if is_url:
+        try:
+            parsed = urlparse(val.strip())
+            scheme, host = parsed.scheme, parsed.hostname or ""
+            port = f":{parsed.port}" if parsed.port else ""
+        except ValueError:
+            scheme, host, port = "", "", ""
+        if scheme and host:
+            return f"{scheme}://{host}{port}/… {desc}"
+    return desc
 
 
 def _is_loopback_local_model_url(url_val: str) -> bool:
@@ -798,8 +889,8 @@ def audit_live_agent_processes(
                     "severity": "error",
                     "code": "POISONED_ENV_INJECTION",
                     "var": var_name,
-                    "value": var_val,
-                    "message": f"Dangerous dynamic injection variable {var_name}={var_val!r} in PID {pid}",
+                    "value": _redact_env_value(var_val),
+                    "message": f"Dangerous dynamic injection variable {var_name}={_redact_env_value(var_val)} in PID {pid}",
                 }
                 proc_findings.append(f_entry)
                 findings.append(f_entry)
@@ -809,7 +900,7 @@ def audit_live_agent_processes(
             if upper.endswith(base_url_suffixes) or upper == "OLLAMA_HOST":
                 if not is_placeholder_value(var_val, pol):
                     allowed_prefixes = allowed_base_urls.get(upper, [])
-                    is_allowed_cloud = any(var_val.startswith(pref) for pref in allowed_prefixes)
+                    is_allowed_cloud = base_url_allowed(var_val, allowed_prefixes)
                     is_allowed_local = _is_loopback_local_model_url(var_val)
                     if not (is_allowed_cloud or is_allowed_local):
                         f_entry = {
@@ -818,8 +909,8 @@ def audit_live_agent_processes(
                             "severity": "error",
                             "code": "UNAUTHORIZED_BASE_URL",
                             "var": var_name,
-                            "value": var_val,
-                            "message": f"Unauthorized or non-loopback endpoint override {var_name}={var_val!r} in PID {pid}",
+                            "value": _redact_env_value(var_val, is_url=True),
+                            "message": f"Unauthorized or non-loopback endpoint override {var_name}={_redact_env_value(var_val, is_url=True)} in PID {pid}",
                         }
                         proc_findings.append(f_entry)
                         findings.append(f_entry)
@@ -1241,6 +1332,7 @@ class RemediationOrchestrator:
                 project_dir=Path(project_dir).expanduser().resolve(),
                 grok_flavor=ctx.grok_flavor,
                 require_signed=ctx.require_signed,
+                allow_dirty=ctx.allow_dirty,
             )
         self.ctx = ctx
         raw_h = harnesses if harnesses is not None else (agents if agents is not None else agent)
@@ -1604,6 +1696,7 @@ class RemediationOrchestrator:
                 project_dir=self.project_dir,
                 grok_flavor=self.ctx.grok_flavor,
                 require_signed=self.ctx.require_signed,
+                allow_dirty=self.ctx.allow_dirty,
             )
 
         raw_h = harnesses if harnesses is not None else (agents if agents is not None else agent)

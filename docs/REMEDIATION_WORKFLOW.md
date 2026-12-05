@@ -46,7 +46,7 @@ Traditional configuration managers assume a benign workstation with intact confi
 |  Stage 4: Harness-Scoped Deep Cleanse          -->  quarantine/<ts>/ (0700)       |
 |  Stage 5: Canonical / Local-Gemma Apply        -->  127.0.0.1:8080 / :11434       |
 |  Stage 6: Airgapped bwrap Canary Verification                                     |
-|  Stage 7: Tamper-Evident SHA-256 Receipt       -->  receipts/<ts>-<agent>.json    |
+|  Stage 7: Checksummed SHA-256 Receipt          -->  receipts/<ts>-<agent>.json    |
 +-----------------------------------------------------------------------------------+
 ```
 
@@ -69,7 +69,7 @@ Traditional configuration managers assume a benign workstation with intact confi
 ### 1.3 Failure Class C: Degraded, Hostile, or Offline Network
 
 1. **Unreachable Cloud Endpoints**: When cloud APIs (`api.openai.com`, `api.anthropic.com`, `generativelanguage.googleapis.com`) are unreachable or untrusted (captive portal, MITM proxy, airgapped lab), agents fail closed or hang on startup.
-2. **Corrupted Local Git Working Tree**: If `/home/omniboot/agentconfig` itself has a damaged working tree and cannot `git fetch` from GitHub, Stage 0 (`verify_or_recover_sot_repo`) automatically recovers from a verified offline Git bundle (`~/.local/share/agentconfig/backups/*.bundle` created by `bin/agentcfg-backup` or passed via `--from-backup`) into `~/.local/state/agentcfg/recovery-sot/` (`0700`).
+2. **Corrupted Local Git Working Tree**: If the agentconfig checkout itself has a damaged working tree and cannot `git fetch` from GitHub, Stage 0 (`verify_or_recover_sot_repo`) automatically recovers from a checksummed (and, when signing is in effect, signature-verified) offline Git bundle (`~/.local/share/agentconfig/backups/*.bundle` created by `bin/agentcfg-backup` or passed via `--from-backup`) into `~/.local/state/agentcfg/recovery-sot/` (`0700`).
 3. **Loopback-Only Local Model Fallback (`--profile local-gemma`)**: Switches supported harnesses to strictly loopback-bound (`127.0.0.1:8080` LiteRT-LM or `127.0.0.1:11434` Ollama) **Google Gemma 4**, **FunctionGemma**, and **ShieldGemma 2** inference with zero outbound network dependency.
 
 ---
@@ -80,14 +80,14 @@ Traditional configuration managers assume a benign workstation with intact confi
 
 | Stage ID | Stage Name | Key Operations & Invariants | Artifacts Produced |
 | :--- | :--- | :--- | :--- |
-| **`0_bootstrap_verify`** | **Bootstrap & Offline Bundle Recovery** | Verifies Git HEAD and tracked canonical files (`verify_or_recover_sot_repo`). If corrupted or `--from-backup <bundle>` is specified, clones the verified `.bundle` into `~/.local/state/agentcfg/recovery-sot/` (`0700`). | `remediation-journal.json` (`0600`), optional `recovery-sot/` (`0700`) |
+| **`0_bootstrap_verify`** | **Bootstrap & Offline Bundle Recovery** | Verifies Git HEAD and tracked canonical files (`verify_or_recover_sot_repo`). If corrupted or `--from-backup <bundle>` is specified, clones the `.bundle` into `~/.local/state/agentcfg/recovery-sot/` (`0700`). Without `--from-backup`, the newest file named `agentconfig-<UTC stamp>-<sha>.{bundle,tar.gz}` across all backup directories is chosen (a `.bundle` wins over a `.tar.gz` of the same stamp). The backup **must** have a matching line in its `agentconfig-<stamp>-<sha>.sha256` file, or recovery is refused. When signing is in effect (`--require-signed`, or `commit.gpgsign=true` in the damaged repo or, if its `.git` is gone, in the global git config), the recovered HEAD must pass `git verify-commit` against the same `gpg.ssh.allowedSignersFile`, the recovered context keeps `require_signed`, and a `.tar.gz` (which carries no signature) is refused. | `remediation-journal.json` (`0600`), optional `recovery-sot/` (`0700`) |
 | **`1_process_and_env_audit`** | **Live `/proc` & Environment Audit** | Scans `/proc/<pid>/{cmdline,environ,fd,cwd}` (`audit_live_agent_processes`) for target agent processes, `LD_PRELOAD` / `NODE_OPTIONS` / `PYTHONSTARTUP`, non-loopback `*_BASE_URL`, and inline secrets. Optional `--quiesce` sends `SIGTERM` to non-ancestor target processes. | Process audit findings recorded in journal & receipt |
 | **`2_forensic_capture`** | **Forensic Snapshot & Tier-B Auth Lock** | Copies existing target configs, hooks, and lockfiles into `forensics/<UTC-ts>-<harness>/` (`0700`) with SHA-256 `forensic-manifest.json` (`0600`). Tightens any existing `PROTECTED_AUTH_REL_PATHS` in `$HOME` to `0600` without modifying their contents. | `~/.local/state/agentcfg/forensics/<UTC-ts>-<harness>/forensic-manifest.json` (`0600`) |
 | **`3_containment_failsafe`** | **Zero-Trust Failsafe Containment** | Atomically deploys the harness's zero-trust `failsafe` profile (`failsafe_apply(ctx, harnesses={harness})`), immediately disabling external MCPs, hooks, unsandboxed mods, and auto-memory. | Pre-failsafe snapshot under `snapshots/` |
 | **`4_deep_cleanse`** | **Harness-Scoped Deep Cleanse** | Runs `run_cleanse(ctx, scope="all", apply=True, harnesses={harness})` to quarantine invalid configs, broken symlinks, `0666`/`0777` files, dead-PID locks, corrupt SQLite DBs (`PRAGMA quick_check`), and poisoned memory/`Modelfile` files into `quarantine/<UTC-ts>/` (`0700`). | `~/.local/state/agentcfg/quarantine/<UTC-ts>/quarantine-manifest.json` (`0600`) |
 | **`5_canonical_apply`** | **Canonical or Local-Gemma Apply** | Deploys the requested `--profile` (`canonical`, `failsafe`, or `local-gemma`) via `apply_targets(ctx, harnesses={harness})` with `lstat()` parent checks, same-dir temp staging, `os.fsync`, and `0400`/`0444`/`0600` modes. Records `local-gemma` profile paths and `--local-model`. | Rendered live configs + updated `deployed-manifest.json` (`0600`) |
 | **`6_airgapped_canary`** | **Airgapped Canary Verification** | Validates live SHA-256 digests and file permissions via `verify_deployed(ctx, harnesses={harness})` and, when `bwrap` is installed, runs an isolated `bwrap --unshare-net --clearenv --ro-bind / /` syntax/parse canary check. | Canary verification status (`verify_ok`, `bwrap_canary_ok`) |
-| **`7_seal_and_receipt`** | **Tamper-Evident Receipt & Seal** | Writes a comprehensive JSON receipt to `~/.local/state/agentcfg/receipts/<UTC-ts>-<harness>.json` (`0600`) sealed with an overall `receipt_sha256` digest and marks the journal completed. | `~/.local/state/agentcfg/receipts/<UTC-ts>-<harness>.json` (`0600`) |
+| **`7_seal_and_receipt`** | **Checksummed Receipt & Seal** | Writes a comprehensive JSON receipt to `~/.local/state/agentcfg/receipts/<UTC-ts>-<harness>.json` (`0600`) with an overall `receipt_sha256` digest and marks the journal completed. The digest is unkeyed and stored in the receipt itself, so it detects corruption but not deliberate same-UID tampering. | `~/.local/state/agentcfg/receipts/<UTC-ts>-<harness>.json` (`0600`) |
 
 ---
 
@@ -224,7 +224,7 @@ python3 bin/agentcfg-remediate \
   --non-interactive \
   --json
 
-# Step 3: Verify deployed targets and inspect the tamper-evident receipt
+# Step 3: Verify deployed targets and inspect the checksummed receipt
 python3 bin/agentcfg verify --harness codex
 ls -la ~/.local/state/agentcfg/receipts/
 ```

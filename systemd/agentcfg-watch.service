@@ -5,6 +5,8 @@ After=default.target
 [Service]
 Type=oneshot
 UMask=0077
+# Assumes the checkout lives at ~/agentconfig. `bin/agentcfg-bootstrap --install-timer` installs a copy
+# with ExecStart rewritten to the real checkout path and the real python3.
 ExecStart=/usr/bin/python3 %h/agentconfig/bin/agentcfg watch-updates --check --fast
 
 [Install]
