@@ -95,6 +95,15 @@ class ForensicMaterialsTests(IsolatedEnvMixin, unittest.TestCase):
             {"conversation_summaries.db", "conversation_summaries.db-wal", "jetbox_summaries_proto.pb"},
         )
 
+    def test_opencode_sqlite_store_is_withheld(self) -> None:
+        oc = self.home_dir / ".local" / "share" / "opencode"
+        oc.mkdir(parents=True)
+        for name in ("opencode.db", "opencode.db-wal"):
+            (oc / name).write_bytes(b"SQLite format 3\x00 oauth-token-value")
+        res = capture_forensic_bundle(self._ctx(), "opencode")
+        bundle = Path(res["bundle_dir"])
+        self.assertNotIn(b"oauth-token-value", self._bundle_bytes(bundle))
+
     def test_opt_in_copies_materials(self) -> None:
         res = capture_forensic_bundle(self._ctx(materials=True), "claude-code")
         blob = self._bundle_bytes(Path(res["bundle_dir"]))

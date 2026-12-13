@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import re
 import shutil
@@ -649,15 +650,11 @@ def verify_or_recover_sot_repo(
                 subprocess.run(["git", "config", key, val], cwd=recovery_root, capture_output=True, check=False)
 
     os.chmod(recovery_root, 0o700)
-    recovered = RuntimeContext(
+    # dataclasses.replace keeps every other caller choice (allow_dirty, forensic_materials, ...).
+    recovered = dataclasses.replace(
+        ctx,
         repo_root=recovery_root.resolve(),
-        home_dir=ctx.home_dir,
-        state_dir=ctx.state_dir,
-        runtime_dir=ctx.runtime_dir,
-        project_dir=ctx.project_dir,
-        grok_flavor=ctx.grok_flavor,
         require_signed=ctx.require_signed or signing_in_effect,
-        allow_dirty=ctx.allow_dirty,
     )
     if signing_in_effect:
         sig_ok, sig_msg = verify_git_head(recovered)
@@ -1054,6 +1051,10 @@ _MATERIAL_SUFFIXES = (".jsonl", ".jsonl.gz", ".ndjson")
 # File-name fragments of conversation stores kept outside such directories, e.g.
 # Antigravity's conversation_summaries.db* and jetbox_summaries_proto.pb.
 _MATERIAL_NAME_PARTS = ("conversation", "summar", "transcript", "chat", "prompt")
+# Harness SQLite stores (e.g. ~/.local/share/opencode/opencode.db) hold sessions and,
+# for some harnesses, API keys or OAuth tokens: never copy them by default.
+_SQLITE_SUFFIXES = (".db", ".sqlite", ".sqlite3", ".db-wal", ".db-shm", ".db-journal",
+                    ".sqlite-wal", ".sqlite-shm", ".sqlite-journal")
 # JSON keys holding prompt history inside otherwise-useful config files (.claude.json).
 _MATERIAL_JSON_KEYS = frozenset({"history", "pastedContents", "lastPrompt"})
 
@@ -1067,6 +1068,8 @@ def _is_material_path(src: Path, home_dir: Path, memory_roots: tuple[str, ...]) 
             return True
     name = src.name.lower()
     if name.endswith(_MATERIAL_SUFFIXES) or name.startswith("history"):
+        return True
+    if name.endswith(_SQLITE_SUFFIXES):
         return True
     if any(part in name for part in _MATERIAL_NAME_PARTS):
         return True
@@ -1443,16 +1446,7 @@ class RemediationOrchestrator:
         if profile not in VALID_PROFILES:
             raise ValueError(f"Unsupported profile {profile!r}; choose from {VALID_PROFILES}")
         if project_dir is not None and ctx.project_dir is None:
-            ctx = RuntimeContext(
-                repo_root=ctx.repo_root,
-                home_dir=ctx.home_dir,
-                state_dir=ctx.state_dir,
-                runtime_dir=ctx.runtime_dir,
-                project_dir=Path(project_dir).expanduser().resolve(),
-                grok_flavor=ctx.grok_flavor,
-                require_signed=ctx.require_signed,
-                allow_dirty=ctx.allow_dirty,
-            )
+            ctx = dataclasses.replace(ctx, project_dir=Path(project_dir).expanduser().resolve())
         self.ctx = ctx
         raw_h = harnesses if harnesses is not None else (agents if agents is not None else agent)
         self.harnesses = normalize_remediation_harnesses(raw_h, repo_root=ctx.repo_root)
@@ -1807,16 +1801,7 @@ class RemediationOrchestrator:
             self.from_backup = from_backup
         if project_dir is not None:
             self.project_dir = Path(project_dir).expanduser().resolve()
-            self.ctx = RuntimeContext(
-                repo_root=self.ctx.repo_root,
-                home_dir=self.ctx.home_dir,
-                state_dir=self.ctx.state_dir,
-                runtime_dir=self.ctx.runtime_dir,
-                project_dir=self.project_dir,
-                grok_flavor=self.ctx.grok_flavor,
-                require_signed=self.ctx.require_signed,
-                allow_dirty=self.ctx.allow_dirty,
-            )
+            self.ctx = dataclasses.replace(self.ctx, project_dir=self.project_dir)
 
         raw_h = harnesses if harnesses is not None else (agents if agents is not None else agent)
         if raw_h is not None:
