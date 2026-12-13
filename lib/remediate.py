@@ -1100,6 +1100,31 @@ def _strip_material_keys(doc: Any) -> tuple[Any, int]:
     return doc, 0
 
 
+def _redact_process_cmdlines(proc_findings: Any) -> Any:
+    """Replace each audited process argv with argv[0], argc and a sha256.
+
+    Agents can be launched with prompt text in argv, which is model input; keep
+    enough to identify the process and match a later sample, not the arguments.
+    """
+    if not isinstance(proc_findings, dict) or not isinstance(proc_findings.get("processes"), list):
+        return proc_findings
+    out = dict(proc_findings)
+    procs: list[Any] = []
+    for proc in proc_findings["processes"]:
+        if isinstance(proc, dict) and isinstance(proc.get("cmdline"), list):
+            argv = [str(a) for a in proc["cmdline"]]
+            proc = dict(proc)
+            proc["cmdline"] = {
+                "argv0": argv[0] if argv else "",
+                "argc": len(argv),
+                "sha256": sha256_bytes("\0".join(argv).encode("utf-8", "surrogateescape")),
+                "redacted": True,
+            }
+        procs.append(proc)
+    out["processes"] = procs
+    return out
+
+
 def capture_forensic_bundle(
     ctx: RuntimeContext,
     harness: str,
@@ -1255,7 +1280,7 @@ def capture_forensic_bundle(
         "materials_included": include_materials,
         "withheld_files": withheld_files,
         "locked_auth_files": locked_auth,
-        "process_findings": proc_findings or {},
+        "process_findings": (proc_findings or {}) if include_materials else _redact_process_cmdlines(proc_findings or {}),
     }
     manifest_digest = sha256_bytes(dump_json(manifest_body, sort_keys=True).encode("utf-8"))
     manifest_body["manifest_sha256"] = manifest_digest

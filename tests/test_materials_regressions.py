@@ -105,6 +105,19 @@ class ForensicMaterialsTests(IsolatedEnvMixin, unittest.TestCase):
         bundle = Path(res["bundle_dir"])
         self.assertNotIn(b"oauth-token-value", self._bundle_bytes(bundle))
 
+    def test_process_argv_prompts_are_redacted_in_manifest(self) -> None:
+        audit = {"processes": [{"pid": 42, "harness": "claude-code",
+                                "cmdline": ["claude", "-p", "private prompt in argv"], "findings": []}],
+                 "findings": []}
+        res = capture_forensic_bundle(self._ctx(), "claude-code", proc_findings=audit)
+        text = Path(res["manifest_path"]).read_text(encoding="utf-8")
+        self.assertNotIn("private prompt in argv", text)
+        cmd = json.loads(text)["process_findings"]["processes"][0]["cmdline"]
+        self.assertEqual((cmd["argv0"], cmd["argc"]), ("claude", 3))
+        self.assertEqual(audit["processes"][0]["cmdline"][2], "private prompt in argv")  # caller's data untouched
+        res = capture_forensic_bundle(self._ctx(materials=True), "claude-code", proc_findings=audit)
+        self.assertIn("private prompt in argv", Path(res["manifest_path"]).read_text(encoding="utf-8"))
+
     def test_opt_in_copies_materials(self) -> None:
         res = capture_forensic_bundle(self._ctx(materials=True), "claude-code")
         blob = self._bundle_bytes(Path(res["bundle_dir"]))
