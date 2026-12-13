@@ -406,6 +406,19 @@ def create_snapshot(
     return snap_dir
 
 
+def _prune_snapshots(ctx: RuntimeContext) -> list[str]:
+    """Keep the newest retention.snapshots snapshots (they hold copies of memory files).
+
+    Failsafe snapshots are what `failsafe --restore` returns to, so they are never pruned.
+    """
+    return prune_state_subdirs(
+        ctx.state_dir / "snapshots",
+        retention_limit(load_security_policy(ctx.repo_root), "snapshots"),
+        boundary_root=ctx.state_dir,
+        eligible=lambda name: not name.endswith("-failsafe"),
+    )
+
+
 def _deploy_single_target(
     target: dict[str, Any],
     rendered: RenderedTarget,
@@ -566,14 +579,7 @@ def apply_targets(
             )
 
         snap_dir = create_snapshot(ctx, active_targets, label="failsafe" if failsafe else "apply")
-        # Snapshots hold copies of memory files (Claude Outputs); keep a bounded number.
-        # Failsafe snapshots are what `failsafe --restore` returns to, so they are never pruned.
-        prune_state_subdirs(
-            ctx.state_dir / "snapshots",
-            retention_limit(load_security_policy(ctx.repo_root), "snapshots"),
-            boundary_root=ctx.state_dir,
-            eligible=lambda name: not name.endswith("-failsafe"),
-        )
+        _prune_snapshots(ctx)
 
         manifest_path = ctx.state_dir / "deployed-manifest.json"
         partial = only_target_paths is not None or bool(harnesses) or only_ids is not None
@@ -973,6 +979,9 @@ def restore_snapshot(
         atomic_write_bytes(manifest_dest, snap_manifest.read_bytes(), mode=0o600, boundary_root=ctx.state_dir)
     elif not meta.get("had_deployed_manifest") and manifest_dest.exists():
         manifest_dest.unlink()
+
+    # Pre-restore snapshots count against the same cap; prune only after the restore is done.
+    _prune_snapshots(ctx)
 
     return {
         "ok": True,

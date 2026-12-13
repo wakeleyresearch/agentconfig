@@ -1164,9 +1164,8 @@ def capture_forensic_bundle(
         if not stat.S_ISREG(st.st_mode) or st.st_size > 16 * 1024 * 1024:
             return
 
-        if not include_materials and _is_material_path(src, ctx.home_dir, memory_roots):
-            # Transcripts, prompt history and memory are Claude Materials: keep
-            # evidence that they existed and what they hashed to, not their text.
+        def _withhold(reason: str) -> None:
+            # Keep evidence that the file existed and what it hashed to, not its text.
             try:
                 digest = sha256_file(src)
             except OSError:
@@ -1175,13 +1174,17 @@ def capture_forensic_bundle(
                 {
                     "original_path": str(src),
                     "content_captured": False,
-                    "reason": "conversation/memory material (pass --forensic-materials to copy)",
+                    "reason": f"{reason} (pass --forensic-materials to copy)",
                     "orig_mode": f"{orig_mode:04o}",
                     "size": st.st_size,
                     "mtime": datetime.fromtimestamp(st.st_mtime, timezone.utc).isoformat(),
                     "sha256": digest,
                 }
             )
+
+        if not include_materials and _is_material_path(src, ctx.home_dir, memory_roots):
+            # Transcripts, prompt history and memory are Claude Materials.
+            _withhold("conversation/memory material")
             return
 
         try:
@@ -1194,11 +1197,12 @@ def capture_forensic_bundle(
             try:
                 doc = parse_json(data.decode("utf-8"))
             except (FormatError, UnicodeDecodeError):
-                doc = None
-            if doc is not None:
-                doc, stripped_keys = _strip_material_keys(doc)
-                if stripped_keys:
-                    data = dump_json(doc).encode("utf-8")
+                # Cannot strip prompt history from JSON we cannot parse: fail closed.
+                _withhold("unparseable JSON that may hold prompt history")
+                return
+            doc, stripped_keys = _strip_material_keys(doc)
+            if stripped_keys:
+                data = dump_json(doc).encode("utf-8")
         dest = bundle_dir / "files" / rel
         atomic_write_bytes(dest, data, mode=0o600, boundary_root=bundle_dir)
         captured_files.append(

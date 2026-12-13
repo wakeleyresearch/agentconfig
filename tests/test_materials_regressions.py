@@ -71,6 +71,16 @@ class ForensicMaterialsTests(IsolatedEnvMixin, unittest.TestCase):
         self.assertIn("evil", cj["mcpServers"])
         self.assertNotIn("history", cj["projects"]["/w"])
 
+    def test_unparseable_json_config_is_withheld_not_copied(self) -> None:
+        (self.home_dir / ".claude.json").write_text(
+            '{"projects": {"/w": {"history": [{"display": "private prompt in claude.json"}]', encoding="utf-8"
+        )
+        res = capture_forensic_bundle(self._ctx(), "claude-code")
+        bundle = Path(res["bundle_dir"])
+        self.assertNotIn(b"private prompt in claude.json", self._bundle_bytes(bundle))
+        manifest = json.loads((bundle / "forensic-manifest.json").read_text(encoding="utf-8"))
+        self.assertIn(".claude.json", {Path(e["original_path"]).name for e in manifest["withheld_files"]})
+
     def test_opt_in_copies_materials(self) -> None:
         res = capture_forensic_bundle(self._ctx(materials=True), "claude-code")
         blob = self._bundle_bytes(Path(res["bundle_dir"]))
@@ -119,6 +129,18 @@ class StateRetentionTests(IsolatedEnvMixin, unittest.TestCase):
         self.assertIn("20190101T000000Z-000000-failsafe", names)
         self.assertEqual(len([n for n in names if not n.endswith("-failsafe")]), keep)
         self.assertFalse((snaps / "20200101T000000Z-000000-apply").exists())
+
+
+    def test_restore_prunes_pre_restore_snapshots(self) -> None:
+        keep = load_security_policy(REPO_ROOT)["retention"]["snapshots"]
+        proc = run_agentcfg("apply", "--json", home=self.home_dir, state_dir=self.state_dir)
+        self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
+        snaps = self.state_dir / "snapshots"
+        for i in range(keep + 3):
+            (snaps / f"20000101T0000{i:02d}Z-000000-pre-restore").mkdir()
+        proc = run_agentcfg("restore", "--json", home=self.home_dir, state_dir=self.state_dir)
+        self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
+        self.assertEqual(len([p for p in snaps.iterdir() if not p.name.endswith("-failsafe")]), keep)
 
 
 class ClaudeCredentialDenyTests(IsolatedEnvMixin, unittest.TestCase):
