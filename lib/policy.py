@@ -129,6 +129,13 @@ DEFAULT_POLICY: dict[str, Any] = {
             r"^\$\{input:[A-Za-z0-9_-]+\}$",
         ],
     },
+    # How many stamp-named entries to keep under the state dir. Older ones are deleted
+    # so copies of harness files (which can include Claude Inputs/Outputs) do not pile up.
+    "retention": {
+        "snapshots": 20,
+        "forensic_bundles": 10,
+        "memory_snapshots": 20,
+    },
     "auth_preservation_paths": [
         "~/.gemini/antigravity-cli/antigravity-oauth-token",
         "~/.gemini/oauth_creds.json",
@@ -232,6 +239,14 @@ def load_security_policy(repo_root: Path) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise FormatError("policy/security-policy.json root must be a JSON object")
     return _deep_merge(DEFAULT_POLICY, raw)
+
+
+def retention_limit(policy: dict[str, Any], key: str) -> int:
+    """Return policy retention.<key> (entries to keep); fail closed on bad values."""
+    raw = (policy.get("retention") or {}).get(key, DEFAULT_POLICY["retention"][key])
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+        raise FormatError(f"policy retention.{key} must be an integer >= 1, got {raw!r}")
+    return raw
 
 
 def load_manifests_lock(repo_root: Path) -> dict[str, Any]:
@@ -1603,6 +1618,41 @@ def _validate_agy_plugin_bundle(ctx: RuntimeContext, report: ValidationReport) -
             report.add("error", "AGY_PLUGIN_VALIDATE_FAILED", "antigravity-plugin-bundle", detail)
 
 
+# Credential locations outside the auth-preservation set that Claude Code must not
+# read either (anything it reads becomes part of its Inputs).
+CLAUDE_EXTRA_DENY_READ_RELS = (".ssh", ".aws", ".config/sops/age")
+CLAUDE_DENY_FILES = (
+    ("canonical/harnesses/claude-code.json", ("base_settings", "permissions", "deny")),
+    ("canonical/profiles/failsafe/claude/settings.json", ("permissions", "deny")),
+)
+
+
+def _deny_covers(deny: list[Any], rel: str) -> bool:
+    rel = rel.strip("/")
+    for entry in deny:
+        if not isinstance(entry, str) or not entry.startswith("Read(~/") or not entry.endswith(")"):
+            continue
+        pat = entry[len("Read(~/"):-1]
+        if pat == rel or pat == f"{rel}/**":
+            return True
+        if pat.endswith("/**") and (rel + "/").startswith(pat[:-2]):
+            return True
+    return False
+
+
+def claude_credential_deny_gaps(deny: list[Any], policy: dict[str, Any]) -> list[str]:
+    """Return credential paths (relative to ~) not covered by a Claude Code Read deny rule."""
+    from .cleanse import PROTECTED_AUTH_REL_PATHS  # local import: cleanse imports policy
+
+    required: list[str] = list(PROTECTED_AUTH_REL_PATHS) + list(CLAUDE_EXTRA_DENY_READ_RELS)
+    for raw in policy.get("auth_preservation_paths", []):
+        if isinstance(raw, str):
+            rel = raw[2:] if raw.startswith("~/") else raw
+            if rel not in required:
+                required.append(rel)
+    return [rel for rel in required if not _deny_covers(deny, rel)]
+
+
 def validate_repo(
     ctx: RuntimeContext,
     staged: bool = False,
@@ -1694,6 +1744,32 @@ def validate_repo(
             except UnicodeDecodeError:
                 continue
             validate_content_file(rel, text, policy, report)
+
+    # Claude Code must be denied Read on every credential file this repo protects.
+    for rel_file, key_path in CLAUDE_DENY_FILES:
+        fp = repo_root / rel_file
+        if not fp.exists():
+            # Fail closed: without this file apply would deploy no deny rules at all.
+            report.add("error", "CLAUDE_DENY_MISSING", rel_file, "Required Claude Code settings source is missing")
+            continue
+        try:
+            node: Any = parse_json(fp.read_text(encoding="utf-8"))
+            for k in key_path:
+                node = node.get(k) if isinstance(node, dict) else None
+        except (FormatError, UnicodeDecodeError) as exc:
+            report.add("error", "CLAUDE_DENY_UNREADABLE", rel_file, str(exc))
+            continue
+        if not isinstance(node, list):
+            report.add("error", "CLAUDE_DENY_MISSING", rel_file, f"{'.'.join(key_path)} must be a list of deny rules")
+            continue
+        gaps = claude_credential_deny_gaps(node, policy)
+        if gaps:
+            report.add(
+                "error",
+                "CLAUDE_CREDENTIAL_READ_NOT_DENIED",
+                rel_file,
+                "Claude Code can read these credential paths into its context: " + ", ".join(f"~/{g}" for g in gaps),
+            )
 
     # Aggregate Antigravity token budget across canonical/rules/*.md.
     rules_dir = repo_root / "canonical" / "rules"

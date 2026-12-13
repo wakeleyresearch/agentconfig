@@ -80,6 +80,12 @@ def _add_common_flags(parser: argparse.ArgumentParser, suppress_defaults: bool =
         help="Deploy even if the working tree differs from the verified signed HEAD (recorded in the manifest)",
         **jkw,
     )
+    parser.add_argument(
+        "--forensic-materials",
+        action="store_true",
+        help="Copy conversation transcripts, prompt history and memory into forensic bundles (default: record path, size and sha256 only)",
+        **jkw,
+    )
     parser.add_argument("--json", action="store_true", help="Emit JSON output", **jkw)
 
 
@@ -251,6 +257,7 @@ def main(argv: list[str] | None = None) -> int:
             grok_flavor=getattr(args, "grok_flavor", None),
             require_signed=bool(getattr(args, "require_signed", False)),
             allow_dirty=bool(getattr(args, "allow_dirty", False)),
+            forensic_materials=bool(getattr(args, "forensic_materials", False)),
         )
 
         cmd = args.command

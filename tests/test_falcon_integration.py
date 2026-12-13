@@ -90,7 +90,7 @@ class FalconIntegrationTests(IsolatedEnvMixin, unittest.TestCase):
         ):
             self.assertFalse(base_url_allowed(bad, allowed), bad)
 
-    def test_apply_deploys_skill_and_rules_but_no_falcon_server_or_secret(self) -> None:
+    def test_apply_deploys_skill_but_no_falcon_server_secret_or_global_rule(self) -> None:
         fake_secret = synth_secret("falconSecret_", "ApplyMustNotLeak0123456789")
         proc = run_agentcfg(
             "apply", "--json", home=self.home_dir, state_dir=self.state_dir,
@@ -105,12 +105,16 @@ class FalconIntegrationTests(IsolatedEnvMixin, unittest.TestCase):
             self.assertNotIn(fake_secret.encode(), data, msg=str(p))
             if p.name == "SKILL.md" and p.parent.name == "falcon-investigation":
                 skill_hits.append(p)
-            if b"CrowdStrike Falcon Data & Credential Rules" in data:
+            if b"Falcon Data Sent to the Model" in data and p.name != "SKILL.md":
                 rule_hits.append(p)
             if p.suffix in (".json", ".toml", ".yaml", ".yml"):
                 self.assertNotIn(b"falcon-mcp/bin/falcon-mcp", data, msg=f"disabled server rendered into {p}")
         self.assertTrue(skill_hits, "falcon-investigation skill not deployed")
-        self.assertTrue(rule_hits, "Falcon rules not deployed")
+        self.assertEqual(rule_hits, [], "Falcon rules must load only via the skill, not every session's rules")
+        self.assertFalse((REPO_ROOT / "canonical" / "rules" / "falcon.md").exists())
+        skill = skill_hits[0].read_text(encoding="utf-8")
+        self.assertIn("Commercial Terms", skill)
+        self.assertIn("training turned off", skill)
 
 
 if __name__ == "__main__":

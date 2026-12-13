@@ -154,7 +154,7 @@ Remediates corrupted state into a timestamped, non-executable `0700` quarantine 
 - **Upstream monitor (`.github/workflows/upstream-schema-watch.yml` + `agentcfg upstream-check`)**: Periodically checks pinned official JSON schemas and release feeds (`policy/upstream-sources.json`) against local snapshots (`policy/upstream-schemas/`), following fail-closed baseline-diffing patterns (`agent-sh/agnix` `spec-drift.yml`) and opening a deduplicated labeled GitHub Issue/draft PR on breaking deltas before renderers are updated.
 
 ### 6. Hostile-Environment Agent Onboarding, Remediation & Google Local Models
-- **8-Stage Crash-Journaled Remediation Pipeline (`bin/agentcfg-remediate`, `agentcfg remediate`, `agentcfg onboard`, [`docs/REMEDIATION_WORKFLOW.md`](docs/REMEDIATION_WORKFLOW.md))**: Handles simultaneous **active malware**, **corrupted config/SQLite/lock state**, and **degraded or offline networks** across `0_bootstrap_verify` (including offline Git `.bundle` auto-recovery into `~/.local/state/agentcfg/recovery-sot/`), `1_process_and_env_audit` (`/proc/<pid>` inspection for `LD_PRELOAD`, `NODE_OPTIONS`, `PYTHONSTARTUP`, and rogue `*_BASE_URL` overrides, with optional `--quiesce`), `2_forensic_capture` (`0700` forensic snapshot + SHA-256 manifest + tightening Tier-B auth files to `0600`), `3_containment_failsafe`, `4_deep_cleanse` (harness-scoped `--harness` quarantine), `5_canonical_apply` (`canonical`, `failsafe`, or `local-gemma`), `6_airgapped_canary` (`verify_deployed` + `bwrap --unshare-net` parse check), and `7_seal_and_receipt` (SHA-256-checksummed receipt in `~/.local/state/agentcfg/receipts/`; the checksum is unkeyed and detects corruption, not same-UID tampering; see [`docs/CONCEPT.md` §8](docs/CONCEPT.md#8-atomic-deployment-integrity-verification--cryptographic-provenance)).
+- **8-Stage Crash-Journaled Remediation Pipeline (`bin/agentcfg-remediate`, `agentcfg remediate`, `agentcfg onboard`, [`docs/REMEDIATION_WORKFLOW.md`](docs/REMEDIATION_WORKFLOW.md))**: Handles simultaneous **active malware**, **corrupted config/SQLite/lock state**, and **degraded or offline networks** across `0_bootstrap_verify` (including offline Git `.bundle` auto-recovery into `~/.local/state/agentcfg/recovery-sot/`), `1_process_and_env_audit` (`/proc/<pid>` inspection for `LD_PRELOAD`, `NODE_OPTIONS`, `PYTHONSTARTUP`, and rogue `*_BASE_URL` overrides, with optional `--quiesce`), `2_forensic_capture` (`0700` forensic snapshot + SHA-256 manifest + tightening Tier-B auth files to `0600`; transcripts, prompt history and memory are hashed, not copied, unless `--forensic-materials` is passed), `3_containment_failsafe`, `4_deep_cleanse` (harness-scoped `--harness` quarantine), `5_canonical_apply` (`canonical`, `failsafe`, or `local-gemma`), `6_airgapped_canary` (`verify_deployed` + `bwrap --unshare-net` parse check), and `7_seal_and_receipt` (SHA-256-checksummed receipt in `~/.local/state/agentcfg/receipts/`; the checksum is unkeyed and detects corruption, not same-UID tampering; see [`docs/CONCEPT.md` §8](docs/CONCEPT.md#8-atomic-deployment-integrity-verification--cryptographic-provenance)).
 - **Google Local Models Integration (`--profile local-gemma`)**: First-class offline loopback configurations for **Gemma 4** (`gemma4:e2b`, `gemma4:e4b`, `gemma4:26b` MoE, `gemma4:31b`), **Gemma 3 & Gemma 3n**, **FunctionGemma** (`functiongemma:270m`), and **ShieldGemma 2** (`shieldgemma2:4b`) via **Google LiteRT-LM** (`~/.litert-lm/config.json` on `127.0.0.1:8080`), **Gemini CLI native local routing** (`gemini gemma`), and **Ollama** (`~/.ollama/agentcfg-ollama.env` on `127.0.0.1:11434`, `num_ctx: 32768`) for Codex CLI, OpenCode V2, Goose, and Aider.
 - **Antigravity Dynamic Workflow (`workflows/remediate_agent_workflow.py`)**: 3-phase `run_workflow` script orchestrating `parallel_triage`, `staged_remediation`, and `independent_verification`.
 
@@ -256,13 +256,15 @@ python3 -m unittest discover -s tests -v
 
 ### Optional: CrowdStrike Falcon integration
 
-The catalog ships CrowdStrike's [`falcon-mcp`](https://github.com/CrowdStrike/falcon-mcp) server **disabled**, plus a `falcon-investigation` skill and `canonical/rules/falcon.md`, so every managed harness can use Falcon the same way once you turn it on. The skill and rules deploy with a normal `apply`; the server does not until you pin and enable it:
+The catalog ships CrowdStrike's [`falcon-mcp`](https://github.com/CrowdStrike/falcon-mcp) server **disabled**, plus a `falcon-investigation` skill that carries its credential, untrusted-data and data-handling rules, so every managed harness can use Falcon the same way once you turn it on. The rules live in the skill rather than `canonical/rules/`, so they load only in sessions that use Falcon. The skill deploys with a normal `apply`; the server does not until you pin and enable it:
 
 1. Create a Falcon API client with read scopes only for the modules in use (the entry runs `--read-only --modules detections,hosts,intel`; upstream lists Alerts, Hosts and Falcon Intelligence read scopes for those modules).
 2. Store the credentials in the keyring under the refs the entry uses: `secret-tool store --label=falcon-id application agentconfig secret_ref agentconfig/falcon_client_id` (and `agentconfig/falcon_client_secret`). They reach the server only through `mcp-secret-exec`.
 3. Build `~/.local/share/agentconfig/mcp-venvs/falcon-mcp/` from a fully hash-locked requirements file (`uv pip install --require-hashes`), record the `tools/list` SHA-256 in `policy/manifests.lock.json`, and set that entry's `status` to `pinned`. `validate` refuses to enable a `template` entry.
 4. If your tenant is not US-1, change `FALCON_BASE_URL` in the registry entry to your region (US-2, EU-1 and US-GOV `api.*.crowdstrike.com` hosts are allowlisted in `policy/security-policy.json`).
 5. Set `"enabled": true` and run `agentcfg validate` and `agentcfg apply`.
+
+Falcon results become model input. With Claude, that input is a "Material" under Anthropic's terms: on consumer plans it can be used for training unless training is turned off in privacy settings, while the Commercial Terms (API, Team, Enterprise) bar training on it. Falcon data includes other people's user names, hosts and command lines, so use the integration only under terms that fit that data; the skill tells the agent to confirm this before the first query.
 
 Upstream marks `falcon-mcp` as in maintenance mode and recommends CrowdStrike's hosted MCP server for new work; switching to it would be a remote (`streamable_http`) registry entry instead.
 
@@ -343,8 +345,7 @@ agentconfig/
 │   └── upstream-schemas/                      # Pinned reference snapshots (agentskills, claude-code, codex, gemini-cli, opencode)
 ├── canonical/
 │   ├── rules/
-│   │   ├── core.md                            # Shared canonical baseline rules
-│   │   └── falcon.md                          # CrowdStrike Falcon credential & untrusted-data rules
+│   │   └── core.md                            # Shared canonical baseline rules
 │   ├── skills/
 │   │   ├── agent-hygiene/
 │   │   │   └── SKILL.md                       # Shared hygiene & pre-trust review skill

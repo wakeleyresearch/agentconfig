@@ -257,6 +257,11 @@
       "^\\$[A-Za-z_][A-Za-z0-9_]*$"
     ]
   },
+  "retention": {
+    "snapshots": 20,
+    "forensic_bundles": 10,
+    "memory_snapshots": 20
+  },
   "auth_preservation_paths": [
     ".gemini/antigravity-cli/antigravity-oauth-token",
     ".gemini/oauth_creds.json",

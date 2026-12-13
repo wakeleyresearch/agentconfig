@@ -24,6 +24,25 @@ Falcon alerts, detections, hosts, or related threat intelligence.
 3. The catalog launches the server with `--read-only` and only the
    `detections,hosts,intel` modules. Do not ask the user to widen scopes or
    modules to finish a task; say what extra access would be needed and why.
+4. Use a dedicated Falcon API client for agent use, with read scopes only
+   (for example Alerts, Hosts and Falcon Intelligence read). Never request
+   write scopes, Real Time Response or containment rights for it.
+
+## Falcon Data Sent to the Model
+
+Every Falcon result you read becomes part of your input to the model
+provider, and is handled under that provider's terms. Falcon data can hold
+user names, host names, IP addresses and full command lines from other
+people's machines, including secrets typed on a command line.
+
+1. Before the first query, confirm with the user that this session runs under
+   terms that fit tenant data: for Claude, the Commercial Terms (API, Team or
+   Enterprise) or a consumer plan with model training turned off. If the user
+   cannot confirm it, stop.
+2. Query the narrowest scope that answers the question: one alert, one host,
+   one time window. Do not pull bulk host or detection lists "for context".
+3. In summaries, notes and files, redact secrets that appear in command lines
+   and keep personal data to what the finding needs.
 
 ## Read-Only Triage Loop
 

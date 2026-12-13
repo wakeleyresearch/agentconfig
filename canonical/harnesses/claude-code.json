@@ -24,8 +24,22 @@
       "deny": [
         "Read(~/.ssh/**)",
         "Read(~/.config/gh/**)",
+        "Read(~/.aws/**)",
+        "Read(~/.config/sops/age/**)",
         "Read(~/.gemini/antigravity-cli/antigravity-oauth-token)",
-        "Read(~/.aws/**)"
+        "Read(~/.gemini/oauth_creds.json)",
+        "Read(~/.gemini/google_accounts.json)",
+        "Read(~/.claude/.credentials.json)",
+        "Read(~/.codex/auth.json)",
+        "Read(~/.kimi-code/credentials)",
+        "Read(~/.grok/auth.json)",
+        "Read(~/.grok/mcp_credentials.json)",
+        "Read(~/.local/share/opencode/auth.json)",
+        "Read(~/.local/share/keyrings/**)",
+        "Read(~/.config/Claude-3p/ccd-session-secrets)",
+        "Read(~/.config/Claude-3p/ccd-session-secrets/**)",
+        "Read(~/.config/Claude-3p/plugin-mcp-auth)",
+        "Read(~/.config/Claude-3p/plugin-mcp-auth/**)"
       ]
     }
   },

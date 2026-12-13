@@ -5,6 +5,7 @@ Every test here failed against the pre-overhaul code at 4d8a730.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shutil
@@ -276,6 +277,13 @@ class BackupRecoveryTests(IsolatedEnvMixin, unittest.TestCase):
             ["git", "config", "--get", "commit.gpgsign"], cwd=recovered.repo_root, capture_output=True, text=True
         ).stdout.strip()
         self.assertNotEqual(gpgsign, "false")
+
+    def test_recovered_context_keeps_forensic_materials_opt_in(self) -> None:
+        bundle = self._backup()
+        ctx = dataclasses.replace(self._broken_ctx(), forensic_materials=True, allow_dirty=True)
+        recovered = verify_or_recover_sot_repo(ctx, from_backup=bundle)
+        self.assertTrue(recovered.forensic_materials)
+        self.assertTrue(recovered.allow_dirty)
 
     def test_tarball_refused_when_signing_in_effect(self) -> None:
         self._backup()
