@@ -30,7 +30,11 @@
       "(?i)\\bnpx\\b.*@latest\\b",
       "(?i)\\buvx\\b",
       "(?i)@latest\\b",
-      "(?i)\\b(?:curl|wget)\\b.*\\|\\s*(?:ba|da|z)?sh\\b"
+      "(?i)\\b(?:curl|wget)\\b.*\\|\\s*(?:ba|da|z)?sh\\b",
+      "(?i)\\bnpm\\s+exec\\b",
+      "(?i)\\b(?:pnpm|yarn)\\s+dlx\\b",
+      "(?i)\\bpipx\\s+run\\b",
+      "(?i)(?:^|\\s)(?:ba|da|z)?sh\\s+-c\\b"
     ],
     "banned_url_schemes": [
       "http://"
@@ -99,6 +103,12 @@
       "MOONSHOT_BASE_URL": [
         "https://api.moonshot.ai/v1",
         "https://api.moonshot.cn/v1"
+      ],
+      "FALCON_BASE_URL": [
+        "https://api.crowdstrike.com",
+        "https://api.us-2.crowdstrike.com",
+        "https://api.eu-1.crowdstrike.com",
+        "https://api.laggar.gcw.crowdstrike.com"
       ]
     }
   },

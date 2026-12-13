@@ -33,6 +33,18 @@
       "tools_list_sha256": null,
       "pinned_at": "2026-11-13T00:00:00Z",
       "status": "template"
+    },
+    "falcon-mcp": {
+      "runtime": "python-venv",
+      "venv_path": "~/.local/share/agentconfig/mcp-venvs/falcon-mcp",
+      "package": "falcon-mcp",
+      "version": "0.20.2",
+      "package_sha256": "9e1bab032ecf183ffa8830b77865a5514161173cc141a2631d3619b63c42ffa8",
+      "oci_image": null,
+      "tools_list_sha256": null,
+      "pinned_at": "2026-12-04T00:00:00Z",
+      "status": "template",
+      "notes": "package_sha256 is the PyPI sha256 of falcon_mcp-0.20.2-py3-none-any.whl. Before enabling: build the venv with a fully hash-locked requirements file (uv pip install --require-hashes), record the tools/list SHA-256 of the --read-only --modules detections,hosts,intel surface, and set status to pinned. Upstream: falcon-mcp is in maintenance mode; CrowdStrike recommends its hosted MCP server for new work."
     }
   }
 }

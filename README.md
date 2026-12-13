@@ -69,7 +69,7 @@ Modern AI coding agents scatter instructions, MCP tool registries, hooks, permis
 |   - OS Keyring (gnome-keyring / secret-tool)                            |
 |   - Optional SOPS + age encrypted store (secrets/secrets.enc.yaml)      |
 |   - Native OAuth files kept out-of-band at 0600 in 0700 dirs            |
-|   - Injected at runtime via env -i whitelist (wrappers/mcp-secret-exec) |
+|   - Injected at runtime via env whitelist (wrappers/mcp-secret-exec)    |
 +------------------------------------+------------------------------------+
                                      |
 +-------------------------------------------------------------------------+
@@ -110,7 +110,7 @@ All target model families, harnesses, and cross-agent open standards are verifie
 ### 1. `agentcfg` Safe Applicator & Integrity Engine
 A Python 3.12 stdlib engine (`bin/agentcfg` + `lib/*.py`, zero PyPI/third-party Python dependencies, with optional host GIR `gi.repository.Secret` fallback alongside `secret-tool`/`sops`) enforcing deterministic, verified deployments:
 - **Pre-commit & pre-apply validation (`agentcfg validate`)**: Parses JSON (`json`), TOML (`tomllib`), and YAML frontmatter; enforces Antigravity's `24,000`-byte rule cap, Kimi's `32 KiB` `AGENTS.md` warning threshold, and `agy plugin validate --strict`; enforces `policy/security-policy.json` (bans floating `npx -y`/`uvx`/`@latest`, plain `http://` remote MCPs, legacy `/sse` in Antigravity/Goose, unauthorized `*_BASE_URL` overrides, literal credential keys/headers, and invisible Unicode).
-- **Pre-built locked MCP runtimes**: Enforces locked per-server install prefixes (`~/.local/share/agentconfig/mcp-venvs/<srv>/` via `uv pip install --require-hashes` / `npm ci --ignore-scripts` with `min-release-age=7`) or digest-pinned OCI images (`image@sha256:...`), plus `tools/list` SHA-256 pinning in `policy/manifests.lock.json`.
+- **Pre-built locked MCP runtimes**: `validate` (and therefore `apply`) refuses any *enabled* registry server unless its `policy/manifests.lock.json` entry is `status: "pinned"` with a real `tools_list_sha256`, and its stdio command is either inside its own locked prefix `~/.local/share/agentconfig/mcp-venvs/<srv>/` (lock entry with a real `package_sha256`) or `podman`/`docker` running exactly the lock's `image@sha256:<digest>`. Anything else, including `npm exec`, `pipx run` and `sh -c`, is rejected; the SHA-256 of empty input is never accepted. `template` lock entries cannot be enabled. *Not yet implemented:* `agentcfg` does not itself build the venvs (`uv pip install --require-hashes` / `npm ci --ignore-scripts` are the intended manual steps) and does not re-hash an installed package or a live `tools/list` response against the lock.
 - **Secret scanning**: Runs `gitleaks` plus a built-in regex (`sk-`, `ghp_`, `AIza`, `AKIA`, `AGE-SECRET-KEY-`, PEM headers, `Bearer `) and Shannon entropy fallback so scanning never silently degrades.
 - **Atomic deployment (`agentcfg apply --safe`)**:
   1. Acquires an exclusive `flock` on `${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/agentcfg.lock`.
@@ -121,7 +121,7 @@ A Python 3.12 stdlib engine (`bin/agentcfg` + `lib/*.py`, zero PyPI/third-party 
 - **Manifest, diff, audit & provenance**:
   - `agentcfg verify` & `agentcfg diff`: Validates live SHA-256 checksums and file permissions against `~/.local/state/agentcfg/deployed-manifest.json`.
   - `agentcfg audit-repo <path>`: Scans untrusted repositories before opening for `.mcp.json`, `.vscode/mcp.json`, `.claude/`, `.codex/`, `.grok/`, `.agents/{hooks,plugins,skills}.json`, and `*_BASE_URL` overrides.
-  - **Signed Git provenance & offline backup**: SSH-signed Git commits/tags (`gpg.format ssh`) plus reproducible offline `git bundle` + `tar.gz` + `sha256sum` (+ optional `age` encryption).
+  - **Signed Git provenance & offline backup**: SSH-signed Git commits/tags (`gpg.format ssh`) plus reproducible offline `git bundle` + `tar.gz` + `sha256sum` (+ optional `age` encryption). When signing is in effect (`--require-signed` or `commit.gpgsign=true`), `apply` refuses an unsigned HEAD, a missing `allowedSignersFile`, and a working tree that differs from the signed HEAD (override with `--allow-dirty`, which is recorded in the manifest).
 
 ### 2. `agentcfg cleanse` & Quarantine
 Remediates corrupted state into a timestamped, non-executable `0700` quarantine directory (`~/.local/state/agentcfg/quarantine/<UTC-ts>/`) with `chmod 0400`/`0600` and a `quarantine-manifest.json` audit log before restoring clean SoT files:
@@ -154,7 +154,7 @@ Remediates corrupted state into a timestamped, non-executable `0700` quarantine 
 - **Upstream monitor (`.github/workflows/upstream-schema-watch.yml` + `agentcfg upstream-check`)**: Periodically checks pinned official JSON schemas and release feeds (`policy/upstream-sources.json`) against local snapshots (`policy/upstream-schemas/`), following fail-closed baseline-diffing patterns (`agent-sh/agnix` `spec-drift.yml`) and opening a deduplicated labeled GitHub Issue/draft PR on breaking deltas before renderers are updated.
 
 ### 6. Hostile-Environment Agent Onboarding, Remediation & Google Local Models
-- **8-Stage Crash-Journaled Remediation Pipeline (`bin/agentcfg-remediate`, `agentcfg remediate`, `agentcfg onboard`, [`docs/REMEDIATION_WORKFLOW.md`](docs/REMEDIATION_WORKFLOW.md))**: Handles simultaneous **active malware**, **corrupted config/SQLite/lock state**, and **degraded or offline networks** across `0_bootstrap_verify` (including offline Git `.bundle` auto-recovery into `~/.local/state/agentcfg/recovery-sot/`), `1_process_and_env_audit` (`/proc/<pid>` inspection for `LD_PRELOAD`, `NODE_OPTIONS`, `PYTHONSTARTUP`, and rogue `*_BASE_URL` overrides, with optional `--quiesce`), `2_forensic_capture` (`0700` forensic snapshot + SHA-256 manifest + tightening Tier-B auth files to `0600`), `3_containment_failsafe`, `4_deep_cleanse` (harness-scoped `--harness` quarantine), `5_canonical_apply` (`canonical`, `failsafe`, or `local-gemma`), `6_airgapped_canary` (`verify_deployed` + `bwrap --unshare-net` parse check), and `7_seal_and_receipt` (tamper-evident SHA-256 receipt in `~/.local/state/agentcfg/receipts/`).
+- **8-Stage Crash-Journaled Remediation Pipeline (`bin/agentcfg-remediate`, `agentcfg remediate`, `agentcfg onboard`, [`docs/REMEDIATION_WORKFLOW.md`](docs/REMEDIATION_WORKFLOW.md))**: Handles simultaneous **active malware**, **corrupted config/SQLite/lock state**, and **degraded or offline networks** across `0_bootstrap_verify` (including offline Git `.bundle` auto-recovery into `~/.local/state/agentcfg/recovery-sot/`), `1_process_and_env_audit` (`/proc/<pid>` inspection for `LD_PRELOAD`, `NODE_OPTIONS`, `PYTHONSTARTUP`, and rogue `*_BASE_URL` overrides, with optional `--quiesce`), `2_forensic_capture` (`0700` forensic snapshot + SHA-256 manifest + tightening Tier-B auth files to `0600`), `3_containment_failsafe`, `4_deep_cleanse` (harness-scoped `--harness` quarantine), `5_canonical_apply` (`canonical`, `failsafe`, or `local-gemma`), `6_airgapped_canary` (`verify_deployed` + `bwrap --unshare-net` parse check), and `7_seal_and_receipt` (SHA-256-checksummed receipt in `~/.local/state/agentcfg/receipts/`; the checksum is unkeyed and detects corruption, not same-UID tampering; see [`docs/CONCEPT.md` §8](docs/CONCEPT.md#8-atomic-deployment-integrity-verification--cryptographic-provenance)).
 - **Google Local Models Integration (`--profile local-gemma`)**: First-class offline loopback configurations for **Gemma 4** (`gemma4:e2b`, `gemma4:e4b`, `gemma4:26b` MoE, `gemma4:31b`), **Gemma 3 & Gemma 3n**, **FunctionGemma** (`functiongemma:270m`), and **ShieldGemma 2** (`shieldgemma2:4b`) via **Google LiteRT-LM** (`~/.litert-lm/config.json` on `127.0.0.1:8080`), **Gemini CLI native local routing** (`gemini gemma`), and **Ollama** (`~/.ollama/agentcfg-ollama.env` on `127.0.0.1:11434`, `num_ctx: 32768`) for Codex CLI, OpenCode V2, Goose, and Aider.
 - **Antigravity Dynamic Workflow (`workflows/remediate_agent_workflow.py`)**: 3-phase `run_workflow` script orchestrating `parallel_triage`, `staged_remediation`, and `independent_verification`.
 
@@ -162,11 +162,25 @@ Remediates corrupted state into a timestamped, non-executable `0700` quarantine 
 
 ## CLI & Wrapper Quickstart
 
+### Bootstrap a fresh clone
+
+A clone does not carry local git settings or host tools, so the pre-commit hook and commit signing are **off** until you turn them on:
+
+```bash
+bin/agentcfg-bootstrap                                   # activate .githooks/pre-commit, report missing tools, run doctor
+bin/agentcfg-bootstrap --signing-key ~/.ssh/id_ed25519   # ...and enable SSH commit/tag signing for this repo
+bin/agentcfg-bootstrap --install-timer                   # ...and install the systemd --user watch timer for this path
+```
+
+Optional tools the hook and wrappers use when present: `gitleaks`, `sops`, `age`, `bwrap` (required for `agent-env-run --untrusted` and `mcp-secret-exec --unshare-net`). Once `commit.gpgsign=true`, `agentcfg apply` refuses an unsigned HEAD or a working tree that differs from it.
+
+> **Hazards:** `agentcfg apply` writes to your real `~` unless you pass `--home <dir> --state-dir <dir>`, and `agentcfg cleanse` quarantines by default unless you pass `--dry-run`.
+
 All `agentcfg` commands accept optional global overrides before the subcommand:
 
 ```text
 python3 bin/agentcfg [--repo REPO] [--home HOME] [--state-dir STATE_DIR] \
-  [--project PROJECT] [--grok-flavor {xai,vibekit}] [--require-signed] [--json] <subcommand>
+  [--project PROJECT] [--grok-flavor {xai,vibekit}] [--require-signed] [--allow-dirty] [--json] <subcommand>
 ```
 
 ### Core `agentcfg` Commands
@@ -222,11 +236,16 @@ bin/agentcfg-remediate [--agent <name|all>] [--profile {canonical,failsafe,local
 # Run any harness with umask 0077, two-tier 0700 $TMPDIR / $XDG_RUNTIME_DIR,
 # optional failsafe env, or bwrap sandboxing for untrusted repos:
 wrappers/agent-env-run [--home <dir>] [--repo <dir>] [--failsafe] \
-  [--untrusted] [--require-bwrap] [--rw-cwd] -- <command> [args...]
+  [--untrusted] [--no-network] [--allow-unsandboxed] [--rw-cwd] -- <command> [args...]
+# --untrusted: bwrap with user/PID/IPC/UTS namespaces, throwaway HOME, /run/user hidden
+# (no session D-Bus / keyring / ssh-agent). Network stays shared unless --no-network.
+# Refuses to run if bwrap is unusable (unless --allow-unsandboxed) or if cwd contains HOME.
 
-# Inject only allowlisted secrets from gnome-keyring / sops+age under env -i:
+# Inject only allowlisted secrets from gnome-keyring / sops+age into a scrubbed environment:
 wrappers/mcp-secret-exec [--secret-ref ENV_VAR=REF]... [--unshare-net] \
-  [--require-bwrap] [--repo <dir>] -- <cmd> [args...]
+  [--allow-no-netns] [--path PATH] [--repo <dir>] -- <cmd> [args...]
+# Secrets reach the child only via its environment (never argv); PATH is reset to
+# /usr/local/bin:/usr/bin:/bin; --unshare-net fails closed without bwrap.
 
 # Create reproducible offline git bundle + deterministic tar.gz + SHA-256 (+ optional age encryption):
 bin/agentcfg-backup [--repo <dir>] [--out-dir <dir>] [--age-recipient <age1...>]
@@ -234,6 +253,18 @@ bin/agentcfg-backup [--repo <dir>] [--out-dir <dir>] [--age-recipient <age1...>]
 # Run the unit & integration test suite:
 python3 -m unittest discover -s tests -v
 ```
+
+### Optional: CrowdStrike Falcon integration
+
+The catalog ships CrowdStrike's [`falcon-mcp`](https://github.com/CrowdStrike/falcon-mcp) server **disabled**, plus a `falcon-investigation` skill and `canonical/rules/falcon.md`, so every managed harness can use Falcon the same way once you turn it on. The skill and rules deploy with a normal `apply`; the server does not until you pin and enable it:
+
+1. Create a Falcon API client with read scopes only for the modules in use (the entry runs `--read-only --modules detections,hosts,intel`; upstream lists Alerts, Hosts and Falcon Intelligence read scopes for those modules).
+2. Store the credentials in the keyring under the refs the entry uses: `secret-tool store --label=falcon-id application agentconfig secret_ref agentconfig/falcon_client_id` (and `agentconfig/falcon_client_secret`). They reach the server only through `mcp-secret-exec`.
+3. Build `~/.local/share/agentconfig/mcp-venvs/falcon-mcp/` from a fully hash-locked requirements file (`uv pip install --require-hashes`), record the `tools/list` SHA-256 in `policy/manifests.lock.json`, and set that entry's `status` to `pinned`. `validate` refuses to enable a `template` entry.
+4. If your tenant is not US-1, change `FALCON_BASE_URL` in the registry entry to your region (US-2, EU-1 and US-GOV `api.*.crowdstrike.com` hosts are allowlisted in `policy/security-policy.json`).
+5. Set `"enabled": true` and run `agentcfg validate` and `agentcfg apply`.
+
+Upstream marks `falcon-mcp` as in maintenance mode and recommends CrowdStrike's hosted MCP server for new work; switching to it would be a remote (`streamable_http`) registry entry instead.
 
 ---
 
@@ -267,7 +298,7 @@ Ecosystem research (`#26`, verified in `#27`) benchmarked major open-source conf
 ## Repository Layout
 
 ```text
-/home/omniboot/agentconfig/
+agentconfig/
 ├── README.md                                  # Project overview, CLI quickstart & roadmap (this file)
 ├── docs/
 │   ├── CONCEPT.md                             # Full architecture, per-harness spec & threat model
@@ -277,10 +308,12 @@ Ecosystem research (`#26`, verified in `#27`) benchmarked major open-source conf
 │   └── pre-commit                             # Tracked secret, syntax, & policy gate
 ├── .github/
 │   └── workflows/
+│       ├── tests.yml                          # Unit tests + agentcfg validate on push to main and pull requests
 │       └── upstream-schema-watch.yml          # Scheduled upstream schema & release diff monitor
 ├── bin/
 │   ├── agentcfg                               # Python 3.12 CLI entrypoint (13 subcommands incl. remediate & onboard)
 │   ├── agentcfg-remediate                     # Standalone 8-stage remediation CLI + interactive ANSI TUI wizard
+│   ├── agentcfg-bootstrap                     # One-step fresh-clone setup: hook, optional signing & watch timer
 │   └── agentcfg-backup                        # Offline git bundle + tar.gz + sha256sum (+ age) helper
 ├── lib/                                       # Pure Python 3.12 stdlib engine (zero PyPI deps; optional GIR Secret)
 │   ├── __init__.py
@@ -299,7 +332,7 @@ Ecosystem research (`#26`, verified in `#27`) benchmarked major open-source conf
 │   └── workflow.json                          # Workflow manifest & input schema
 ├── wrappers/
 │   ├── agent-env-run                          # umask 0077, private 0700 $TMPDIR/$XDG_RUNTIME_DIR, --failsafe, bwrap
-│   └── mcp-secret-exec                        # secret-tool / gi.Secret / sops+age -> env -i <VAR>=... <cmd>
+│   └── mcp-secret-exec                        # secret-tool / gi.Secret / sops+age -> scrubbed env (never argv) -> <cmd>
 ├── systemd/
 │   ├── agentcfg-watch.service                 # User oneshot service for agentcfg watch-updates --check
 │   └── agentcfg-watch.timer                   # Periodic user systemd timer
@@ -310,10 +343,13 @@ Ecosystem research (`#26`, verified in `#27`) benchmarked major open-source conf
 │   └── upstream-schemas/                      # Pinned reference snapshots (agentskills, claude-code, codex, gemini-cli, opencode)
 ├── canonical/
 │   ├── rules/
-│   │   └── core.md                            # Shared canonical baseline rules
+│   │   ├── core.md                            # Shared canonical baseline rules
+│   │   └── falcon.md                          # CrowdStrike Falcon credential & untrusted-data rules
 │   ├── skills/
-│   │   └── agent-hygiene/
-│   │       └── SKILL.md                       # Shared hygiene & pre-trust review skill
+│   │   ├── agent-hygiene/
+│   │   │   └── SKILL.md                       # Shared hygiene & pre-trust review skill
+│   │   └── falcon-investigation/
+│   │       └── SKILL.md                       # Read-only-first CrowdStrike Falcon triage skill
 │   ├── workflows/
 │   │   └── remediate-agent.md                 # Canonical /remediate-agent containment & local Gemma 4 fallback guide
 │   ├── hooks/
@@ -350,7 +386,7 @@ Ecosystem research (`#26`, verified in `#27`) benchmarked major open-source conf
   - GitHub ecosystem benchmark & empirical anti-pattern audit (`#26`, `#27`).
   - Threat model, `/tmp/` & memory hardening design, `cleanse`, `failsafe`, and update-monitoring architecture ([`docs/CONCEPT.md`](docs/CONCEPT.md)).
 - [x] **Phase 1 — Host Hardening & Repo Guardrails**:
-  - Host tooling provisioned (`age` `v1.3.2`, `sops` `3.13.3`, `gitleaks` `8.30.1` in `~/.local/bin/`, GIR `gi.repository.Secret` available), SSH Git commit/tag signing + `.githooks/pre-commit` configured, `~/.gemini/` & `~/.cache/antigravity/` tightened to `0700`/`0600`, and `~/.local/tmp{,/claude}` (`0700`) + `~/.config/user-tmpfiles.d/agent-tmp.conf` active under `systemd-tmpfiles`.
+  - Repo guardrails shipped: `.githooks/pre-commit`, `bin/agentcfg-bootstrap` (activates the hook, optionally enables SSH commit/tag signing and the watch timer), and `agentcfg doctor` checks for both. **Host state is per machine and is not carried by a clone**: `core.hooksPath`, `commit.gpgsign` and the `gitleaks`/`sops`/`age` binaries must be set up on each host (see [Bootstrap a fresh clone](#bootstrap-a-fresh-clone)); `agentcfg doctor` reports what is missing. The original workstation additionally tightened `~/.gemini/` & `~/.cache/antigravity/` to `0700`/`0600` and set up `~/.local/tmp{,/claude}` (`0700`) + `~/.config/user-tmpfiles.d/agent-tmp.conf`.
 - [x] **Phase 2 — Core `agentcfg` Engine, `cleanse` & `failsafe`**:
   - Implemented Python 3.12 stdlib `bin/agentcfg` + `lib/*.py` (`validate`, `diff`, `apply --safe`, `verify`, `restore`, `cleanse`, `failsafe`, `audit-repo`, `doctor`), `wrappers/{agent-env-run,mcp-secret-exec}`, and isolated `tests/` suite.
 - [x] **Phase 3 — Canonical Catalog & Per-Harness Renderers**:

@@ -20,6 +20,12 @@ MCP_SECRET_EXEC_BIN = REPO_ROOT / "wrappers" / "mcp-secret-exec"
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+# Never let the host's git configuration leak into tests. A global
+# commit.gpgsign / gpg.ssh.program / user.email changes which key signs test
+# commits and makes signature tests depend on the machine they run on.
+os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+
 
 def build_isolated_env(
     home: Path,
@@ -36,6 +42,10 @@ def build_isolated_env(
     xdg_runtime.mkdir(parents=True, exist_ok=True)
     os.chmod(xdg_runtime, 0o700)
     env["XDG_RUNTIME_DIR"] = str(xdg_runtime)
+    # XDG base dirs would otherwise point tools (e.g. agentcfg-bootstrap --install-timer)
+    # at the host's real config/data dirs; unset them so they derive from the temp HOME.
+    for xdg_var in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"):
+        env.pop(xdg_var, None)
     env.pop("AGENTCFG_REPO", None)
     env.pop("AGENTCFG_PROJECT", None)
     env.pop("AGENTCFG_GROK_FLAVOR", None)
@@ -105,6 +115,19 @@ def init_git_repo(path: Path, initial_commit: bool = True) -> Path:
         subprocess.run(["git", "add", "."], cwd=path, check=True)
         subprocess.run(["git", "commit", "-q", "-m", "initial"], cwd=path, check=True)
     return path
+
+
+def bwrap_usable() -> bool:
+    """True when bwrap exists AND can create user/pid/ipc/net namespaces on this host."""
+    if not shutil.which("bwrap"):
+        return False
+    probe = subprocess.run(
+        ["bwrap", "--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-net",
+         "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--", "true"],
+        capture_output=True,
+        check=False,
+    )
+    return probe.returncode == 0
 
 
 def synth_secret(prefix: str, tail: str) -> str:

@@ -228,7 +228,7 @@ verifier_prompt = (
     f"Independently verify the completed remediation run for target agents {target_agents}.\n"
     f"1. Inspect the remediation outputs:\n{json.dumps(remediation_results, indent=2)}\n"
     f"2. Inspect the `python3 bin/agentcfg --json verify` output:\n{verify_raw}\n"
-    f"3. Check the latest tamper-evident Remediation Receipts in `~/.local/state/agentcfg/receipts/` "
+    f"3. Check the latest checksummed (unkeyed) Remediation Receipts in `~/.local/state/agentcfg/receipts/` "
     f"and confirm all 8 stages (`0_bootstrap_verify` through `7_seal_and_receipt`) succeeded.\n"
     f"4. Run `python3 bin/agentcfg --json validate` and `gitleaks detect --source . --no-banner --redact` "
     f"to confirm zero policy errors and zero plaintext secret leaks.\n"

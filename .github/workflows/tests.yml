@@ -1,0 +1,52 @@
+name: Tests & Policy Validation
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Uses the runner's system Python (3.12 on ubuntu-24.04, the version the code targets);
+      # the engine is stdlib-only, so there is nothing to install.
+      - name: Show tool availability (tests skip explicitly when a tool is missing)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 --version
+          git --version
+          for t in bwrap ssh-keygen sops age-keygen agy gitleaks; do
+            if command -v "$t" >/dev/null 2>&1; then echo "present: $t"; else echo "absent:  $t"; fi
+          done
+
+      - name: Syntax-check shell wrappers and hooks
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in wrappers/agent-env-run wrappers/mcp-secret-exec bin/agentcfg-backup .githooks/pre-commit; do
+            bash -n "$f"
+          done
+
+      - name: Validate policy and canonical catalog
+        shell: bash
+        run: python3 bin/agentcfg validate --skip-agy --no-check-grok
+
+      - name: Run unit and integration tests
+        shell: bash
+        run: python3 -m unittest discover -s tests -v
