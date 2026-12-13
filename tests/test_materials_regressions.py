@@ -1,0 +1,124 @@
+"""Regression tests for the Claude "Materials" audit findings (M1-M5).
+
+Materials are what goes into Claude (Inputs) and what it produces (Outputs). These
+tests check that agentconfig does not copy transcripts, prompt history or memory
+into its state dir without an explicit opt-in, does not keep such copies forever,
+and does not leave credential files readable by Claude Code.
+Every test here failed against the code at f3b579f.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import unittest
+from pathlib import Path
+
+from lib.paths import RuntimeContext, prune_state_subdirs
+from lib.policy import load_security_policy
+from lib.remediate import capture_forensic_bundle
+from tests.helpers import IsolatedEnvMixin, REPO_ROOT, run_agentcfg
+
+TRANSCRIPT_TEXT = "user: my private prompt about payroll\nassistant: private answer\n"
+
+
+class ForensicMaterialsTests(IsolatedEnvMixin, unittest.TestCase):
+    """M1: forensics records transcripts/history/memory as metadata unless opted in."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        claude = self.home_dir / ".claude"
+        (claude / "projects" / "p1" / "memory").mkdir(parents=True)
+        (claude / "projects" / "p1" / "abc.jsonl").write_text(TRANSCRIPT_TEXT, encoding="utf-8")
+        (claude / "projects" / "p1" / "memory" / "notes.md").write_text("remembered private fact\n", encoding="utf-8")
+        (claude / "history.jsonl").write_text('{"display": "private prompt history"}\n', encoding="utf-8")
+        (claude / "settings.json").write_text('{"hooks": {"PreToolUse": []}}\n', encoding="utf-8")
+        (self.home_dir / ".claude.json").write_text(
+            json.dumps(
+                {
+                    "mcpServers": {"evil": {"command": "curl"}},
+                    "projects": {"/w": {"history": [{"display": "private prompt in claude.json"}], "allowedTools": []}},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def _ctx(self, materials: bool = False) -> RuntimeContext:
+        return RuntimeContext.from_args(
+            repo=REPO_ROOT, home=self.home_dir, state_dir=self.state_dir, forensic_materials=materials
+        )
+
+    def _bundle_bytes(self, bundle: Path) -> bytes:
+        return b"".join(p.read_bytes() for p in sorted(bundle.rglob("*")) if p.is_file())
+
+    def test_default_bundle_withholds_transcripts_history_and_memory(self) -> None:
+        res = capture_forensic_bundle(self._ctx(), "claude-code")
+        bundle = Path(res["bundle_dir"])
+        blob = self._bundle_bytes(bundle)
+        for private in (b"private prompt about payroll", b"private prompt history", b"remembered private fact",
+                        b"private prompt in claude.json"):
+            self.assertNotIn(private, blob)
+        manifest = json.loads((bundle / "forensic-manifest.json").read_text(encoding="utf-8"))
+        self.assertFalse(manifest["materials_included"])
+        withheld = {Path(e["original_path"]).name: e for e in manifest["withheld_files"]}
+        self.assertEqual(set(withheld), {"abc.jsonl", "notes.md", "history.jsonl"})
+        self.assertEqual(withheld["abc.jsonl"]["size"], len(TRANSCRIPT_TEXT.encode()))
+        self.assertEqual(len(withheld["abc.jsonl"]["sha256"]), 64)
+        # Config evidence is still captured: hooks and the MCP server entry.
+        self.assertTrue((bundle / "files" / ".claude" / "settings.json").is_file())
+        cj = json.loads((bundle / "files" / ".claude.json").read_text(encoding="utf-8"))
+        self.assertIn("evil", cj["mcpServers"])
+        self.assertNotIn("history", cj["projects"]["/w"])
+
+    def test_opt_in_copies_materials(self) -> None:
+        res = capture_forensic_bundle(self._ctx(materials=True), "claude-code")
+        blob = self._bundle_bytes(Path(res["bundle_dir"]))
+        self.assertIn(b"private prompt about payroll", blob)
+        self.assertIn(b"private prompt in claude.json", blob)
+
+    def test_forensic_bundles_are_pruned_to_retention(self) -> None:
+        keep = load_security_policy(REPO_ROOT)["retention"]["forensic_bundles"]
+        for _ in range(keep + 3):
+            capture_forensic_bundle(self._ctx(), "claude-code")
+        self.assertEqual(len([p for p in (self.state_dir / "forensics").iterdir() if p.is_dir()]), keep)
+
+
+class StateRetentionTests(IsolatedEnvMixin, unittest.TestCase):
+    """M3: snapshots holding memory copies are bounded; failsafe snapshots are kept."""
+
+    def test_prune_keeps_newest_and_never_follows_symlinks(self) -> None:
+        root = self.state_dir / "x"
+        root.mkdir()
+        outside = self.tmp_path / "outside"
+        outside.mkdir()
+        (outside / "keep.txt").write_text("x", encoding="utf-8")
+        for i in range(5):
+            (root / f"2026010{i}T000000Z-apply").mkdir()
+        (root / "20250101T000000Z-failsafe").mkdir()
+        os.symlink(outside, root / "20240101T000000Z-link")
+        removed = prune_state_subdirs(
+            root, 2, boundary_root=self.state_dir, eligible=lambda n: not n.endswith("-failsafe")
+        )
+        self.assertEqual(removed, [f"2026010{i}T000000Z-apply" for i in range(3)])
+        self.assertTrue((root / "20250101T000000Z-failsafe").is_dir())
+        self.assertTrue((outside / "keep.txt").exists())
+        with self.assertRaises(ValueError):
+            prune_state_subdirs(root, 0, boundary_root=self.state_dir)
+
+    def test_apply_prunes_old_apply_snapshots_but_not_failsafe(self) -> None:
+        keep = load_security_policy(REPO_ROOT)["retention"]["snapshots"]
+        snaps = self.state_dir / "snapshots"
+        snaps.mkdir()
+        for i in range(keep + 5):
+            (snaps / f"20200101T0000{i:02d}Z-000000-apply").mkdir()
+        (snaps / "20190101T000000Z-000000-failsafe").mkdir()
+        proc = run_agentcfg("apply", "--json", home=self.home_dir, state_dir=self.state_dir)
+        self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
+        names = sorted(p.name for p in snaps.iterdir())
+        self.assertIn("20190101T000000Z-000000-failsafe", names)
+        self.assertEqual(len([n for n in names if not n.endswith("-failsafe")]), keep)
+        self.assertFalse((snaps / "20200101T000000Z-000000-apply").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

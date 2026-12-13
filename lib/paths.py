@@ -28,6 +28,9 @@ class RuntimeContext:
     # Explicit override for the clean-tree check that runs when commit signature
     # verification is in effect; recorded in deployed-manifest.json when used.
     allow_dirty: bool = False
+    # Opt-in: copy conversation transcripts, prompt history and memory (Claude
+    # "Materials") into forensic bundles. Off by default: only metadata is kept.
+    forensic_materials: bool = False
 
     @classmethod
     def from_args(
@@ -39,6 +42,7 @@ class RuntimeContext:
         grok_flavor: str | None = None,
         require_signed: bool = False,
         allow_dirty: bool = False,
+        forensic_materials: bool = False,
     ) -> RuntimeContext:
         default_repo = Path(__file__).resolve().parent.parent
         repo_raw = repo or os.environ.get("AGENTCFG_REPO") or default_repo
@@ -78,6 +82,7 @@ class RuntimeContext:
             grok_flavor=flavor,
             require_signed=require_signed,
             allow_dirty=allow_dirty,
+            forensic_materials=forensic_materials,
         )
 
 
@@ -285,3 +290,36 @@ def sha256_file(path: Path) -> str:
 def file_mode(path: Path) -> int:
     """Return 0o7777 permission bits from lstat."""
     return stat.S_IMODE(os.lstat(path).st_mode)
+
+
+def prune_state_subdirs(
+    root: Path,
+    keep: int,
+    boundary_root: Path,
+    eligible=None,
+) -> list[str]:
+    """Delete all but the newest ``keep`` stamp-named subdirectories of ``root``.
+
+    Names sort chronologically (UTC stamp prefix). Only real directories directly
+    under ``root`` are considered; symlinks are never followed or removed. ``eligible``
+    (name -> bool) limits which entries may be pruned; ineligible ones are kept and do
+    not count against ``keep``. Returns the names removed.
+    """
+    import shutil
+
+    if keep < 1:
+        raise ValueError(f"retention must keep at least 1 entry, got {keep!r}")
+    if not root.is_dir() or root.is_symlink():
+        return []
+    safe_target(root, boundary_root=boundary_root, allow_dir_target=True)
+    names = sorted(
+        e.name
+        for e in os.scandir(root)
+        if e.is_dir(follow_symlinks=False) and not e.name.startswith(".")
+        and (eligible is None or eligible(e.name))
+    )
+    removed: list[str] = []
+    for name in names[:-keep]:
+        shutil.rmtree(root / name)
+        removed.append(name)
+    return removed

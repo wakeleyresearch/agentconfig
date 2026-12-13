@@ -129,6 +129,13 @@ DEFAULT_POLICY: dict[str, Any] = {
             r"^\$\{input:[A-Za-z0-9_-]+\}$",
         ],
     },
+    # How many stamp-named entries to keep under the state dir. Older ones are deleted
+    # so copies of harness files (which can include Claude Inputs/Outputs) do not pile up.
+    "retention": {
+        "snapshots": 20,
+        "forensic_bundles": 10,
+        "memory_snapshots": 20,
+    },
     "auth_preservation_paths": [
         "~/.gemini/antigravity-cli/antigravity-oauth-token",
         "~/.gemini/oauth_creds.json",
@@ -232,6 +239,14 @@ def load_security_policy(repo_root: Path) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise FormatError("policy/security-policy.json root must be a JSON object")
     return _deep_merge(DEFAULT_POLICY, raw)
+
+
+def retention_limit(policy: dict[str, Any], key: str) -> int:
+    """Return policy retention.<key> (entries to keep); fail closed on bad values."""
+    raw = (policy.get("retention") or {}).get(key, DEFAULT_POLICY["retention"][key])
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+        raise FormatError(f"policy retention.{key} must be an integer >= 1, got {raw!r}")
+    return raw
 
 
 def load_manifests_lock(repo_root: Path) -> dict[str, Any]:

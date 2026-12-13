@@ -31,11 +31,12 @@ from .paths import (
     ensure_safe_dir,
     expand_target_path,
     file_mode,
+    prune_state_subdirs,
     safe_target,
     sha256_bytes,
     sha256_file,
 )
-from .policy import detect_grok_state, validate_repo
+from .policy import detect_grok_state, load_security_policy, retention_limit, validate_repo
 from .render import RenderedTarget, load_targets_manifest, normalize_harness, render_target
 
 
@@ -565,6 +566,14 @@ def apply_targets(
             )
 
         snap_dir = create_snapshot(ctx, active_targets, label="failsafe" if failsafe else "apply")
+        # Snapshots hold copies of memory files (Claude Outputs); keep a bounded number.
+        # Failsafe snapshots are what `failsafe --restore` returns to, so they are never pruned.
+        prune_state_subdirs(
+            ctx.state_dir / "snapshots",
+            retention_limit(load_security_policy(ctx.repo_root), "snapshots"),
+            boundary_root=ctx.state_dir,
+            eligible=lambda name: not name.endswith("-failsafe"),
+        )
 
         manifest_path = ctx.state_dir / "deployed-manifest.json"
         partial = only_target_paths is not None or bool(harnesses) or only_ids is not None

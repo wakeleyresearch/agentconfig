@@ -102,6 +102,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Deploy even if the working tree differs from the verified signed HEAD (recorded in the manifest)",
     )
+    parser.add_argument(
+        "--forensic-materials",
+        action="store_true",
+        help="Copy conversation transcripts, prompt history and memory into forensic bundles (default: record path, size and sha256 only)",
+    )
 
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument("--interactive", action="store_true", help="Launch interactive ANSI TUI wizard")
@@ -213,6 +218,7 @@ def main(argv: list[str] | None = None) -> int:
             grok_flavor=args.grok_flavor,
             require_signed=bool(args.require_signed),
             allow_dirty=bool(args.allow_dirty),
+            forensic_materials=bool(args.forensic_materials),
         )
 
         if args.status:

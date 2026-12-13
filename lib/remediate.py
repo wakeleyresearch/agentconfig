@@ -28,6 +28,7 @@ from .deployer import apply_targets, verify_deployed, verify_git_head
 from .failsafe import failsafe_apply
 from .formats import FormatError, dump_json, parse_by_format, parse_json
 from .paths import (
+    prune_state_subdirs,
     RuntimeContext,
     atomic_write_bytes,
     atomic_write_text,
@@ -37,7 +38,7 @@ from .paths import (
     sha256_bytes,
     sha256_file,
 )
-from .policy import DEFAULT_POLICY, base_url_allowed, is_placeholder_value, load_security_policy, scan_secrets
+from .policy import DEFAULT_POLICY, base_url_allowed, retention_limit, is_placeholder_value, load_security_policy, scan_secrets
 from .render import load_targets_manifest, normalize_harness
 
 
@@ -1026,6 +1027,72 @@ def lock_protected_auth_files(ctx: RuntimeContext, policy: dict[str, Any] | None
     return locked
 
 
+# Path components and names that hold conversation transcripts, prompt history or
+# agent memory: Claude "Materials" (Inputs and Outputs) and their equivalents in
+# other harnesses. Their contents are not copied into forensic bundles unless
+# ctx.forensic_materials is set; only path, size, mode, mtime and sha256 are kept.
+_MATERIAL_DIR_PARTS = frozenset(
+    {
+        "projects",
+        "sessions",
+        "transcripts",
+        "chats",
+        "history",
+        "file-history",
+        "todos",
+        "shell-snapshots",
+        "memory",
+        "memories",
+        "memories_v2",
+        "memory-bank",
+        "annotations",
+        "implicit",
+        "tmp",
+    }
+)
+_MATERIAL_SUFFIXES = (".jsonl", ".jsonl.gz", ".ndjson")
+# JSON keys holding prompt history inside otherwise-useful config files (.claude.json).
+_MATERIAL_JSON_KEYS = frozenset({"history", "pastedContents", "lastPrompt"})
+
+
+def _is_material_path(src: Path, home_dir: Path, memory_roots: tuple[str, ...]) -> bool:
+    abs_src = Path(os.path.abspath(src))
+    abs_home = Path(os.path.abspath(home_dir))
+    for mr in memory_roots:
+        root = abs_home / mr
+        if abs_src == root or root in abs_src.parents:
+            return True
+    name = src.name.lower()
+    if name.endswith(_MATERIAL_SUFFIXES) or name.startswith("history"):
+        return True
+    try:
+        rel_parts = abs_src.relative_to(abs_home).parts[:-1]
+    except ValueError:
+        rel_parts = abs_src.parts[:-1]
+    return any(part.lower() in _MATERIAL_DIR_PARTS for part in rel_parts)
+
+
+def _strip_material_keys(doc: Any) -> tuple[Any, int]:
+    removed = 0
+    if isinstance(doc, dict):
+        out: dict[str, Any] = {}
+        for k, v in doc.items():
+            if k in _MATERIAL_JSON_KEYS:
+                removed += 1
+                continue
+            out[k], n = _strip_material_keys(v)
+            removed += n
+        return out, removed
+    if isinstance(doc, list):
+        items = []
+        for v in doc:
+            nv, n = _strip_material_keys(v)
+            items.append(nv)
+            removed += n
+        return items, removed
+    return doc, 0
+
+
 def capture_forensic_bundle(
     ctx: RuntimeContext,
     harness: str,
@@ -1049,6 +1116,10 @@ def capture_forensic_bundle(
                 roots.append(r)
 
     captured_files: list[dict[str, Any]] = []
+    withheld_files: list[dict[str, Any]] = []
+    include_materials = bool(getattr(ctx, "forensic_materials", False))
+    memory_roots = tuple(HARNESS_MEMORY_ROOTS.get(ch, ()))
+    keep_bundles = retention_limit(policy, "forensic_bundles")
     seen_paths: set[Path] = set()
     abs_home = Path(os.path.abspath(ctx.home_dir))
 
@@ -1093,10 +1164,41 @@ def capture_forensic_bundle(
         if not stat.S_ISREG(st.st_mode) or st.st_size > 16 * 1024 * 1024:
             return
 
+        if not include_materials and _is_material_path(src, ctx.home_dir, memory_roots):
+            # Transcripts, prompt history and memory are Claude Materials: keep
+            # evidence that they existed and what they hashed to, not their text.
+            try:
+                digest = sha256_file(src)
+            except OSError:
+                return
+            withheld_files.append(
+                {
+                    "original_path": str(src),
+                    "content_captured": False,
+                    "reason": "conversation/memory material (pass --forensic-materials to copy)",
+                    "orig_mode": f"{orig_mode:04o}",
+                    "size": st.st_size,
+                    "mtime": datetime.fromtimestamp(st.st_mtime, timezone.utc).isoformat(),
+                    "sha256": digest,
+                }
+            )
+            return
+
         try:
             data = src.read_bytes()
         except OSError:
             return
+        original_sha = sha256_bytes(data)
+        stripped_keys = 0
+        if not include_materials and src.suffix == ".json":
+            try:
+                doc = parse_json(data.decode("utf-8"))
+            except (FormatError, UnicodeDecodeError):
+                doc = None
+            if doc is not None:
+                doc, stripped_keys = _strip_material_keys(doc)
+                if stripped_keys:
+                    data = dump_json(doc).encode("utf-8")
         dest = bundle_dir / "files" / rel
         atomic_write_bytes(dest, data, mode=0o600, boundary_root=bundle_dir)
         captured_files.append(
@@ -1107,6 +1209,8 @@ def capture_forensic_bundle(
                 "orig_mode": f"{orig_mode:04o}",
                 "size": len(data),
                 "sha256": sha256_bytes(data),
+                "original_sha256": original_sha,
+                "material_keys_removed": stripped_keys,
             }
         )
 
@@ -1137,6 +1241,8 @@ def capture_forensic_bundle(
         "home_dir": str(ctx.home_dir),
         "bundle_dir": str(bundle_dir),
         "captured_files": captured_files,
+        "materials_included": include_materials,
+        "withheld_files": withheld_files,
         "locked_auth_files": locked_auth,
         "process_findings": proc_findings or {},
     }
@@ -1151,6 +1257,8 @@ def capture_forensic_bundle(
         boundary_root=bundle_dir,
     )
 
+    pruned = prune_state_subdirs(forensics_root, keep_bundles, boundary_root=ctx.state_dir)
+
     return {
         "ok": True,
         "harness": ch,
@@ -1158,6 +1266,8 @@ def capture_forensic_bundle(
         "manifest_path": str(manifest_path),
         "manifest_sha256": manifest_digest,
         "captured_count": len(captured_files),
+        "withheld_count": len(withheld_files),
+        "pruned_bundles": pruned,
         "locked_auth_files": locked_auth,
     }
 

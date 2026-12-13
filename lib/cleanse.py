@@ -20,6 +20,7 @@ from .paths import (
     atomic_write_text,
     ensure_safe_dir,
     file_mode,
+    prune_state_subdirs,
     sha256_bytes,
     sha256_file,
 )
@@ -28,6 +29,7 @@ from .policy import (
     check_hooks_config,
     check_mcp_config_object,
     load_security_policy,
+    retention_limit,
     scan_invisible_unicode,
     scan_secrets,
 )
@@ -1043,6 +1045,11 @@ def _cleanse_memory(
     prev_sizes = _latest_memory_snapshot_sizes(ctx)
     if not session.dry_run and deduped:
         _snapshot_memory_files(ctx, deduped)
+        prune_state_subdirs(
+            ctx.state_dir / "memory-snapshots",
+            retention_limit(policy, "memory_snapshots"),
+            boundary_root=ctx.state_dir,
+        )
 
     for f in deduped:
         try:
