@@ -256,13 +256,15 @@ python3 -m unittest discover -s tests -v
 
 ### Optional: CrowdStrike Falcon integration
 
-The catalog ships CrowdStrike's [`falcon-mcp`](https://github.com/CrowdStrike/falcon-mcp) server **disabled**, plus a `falcon-investigation` skill and `canonical/rules/falcon.md`, so every managed harness can use Falcon the same way once you turn it on. The skill and rules deploy with a normal `apply`; the server does not until you pin and enable it:
+The catalog ships CrowdStrike's [`falcon-mcp`](https://github.com/CrowdStrike/falcon-mcp) server **disabled**, plus a `falcon-investigation` skill that carries its credential, untrusted-data and data-handling rules, so every managed harness can use Falcon the same way once you turn it on. The rules live in the skill rather than `canonical/rules/`, so they load only in sessions that use Falcon. The skill deploys with a normal `apply`; the server does not until you pin and enable it:
 
 1. Create a Falcon API client with read scopes only for the modules in use (the entry runs `--read-only --modules detections,hosts,intel`; upstream lists Alerts, Hosts and Falcon Intelligence read scopes for those modules).
 2. Store the credentials in the keyring under the refs the entry uses: `secret-tool store --label=falcon-id application agentconfig secret_ref agentconfig/falcon_client_id` (and `agentconfig/falcon_client_secret`). They reach the server only through `mcp-secret-exec`.
 3. Build `~/.local/share/agentconfig/mcp-venvs/falcon-mcp/` from a fully hash-locked requirements file (`uv pip install --require-hashes`), record the `tools/list` SHA-256 in `policy/manifests.lock.json`, and set that entry's `status` to `pinned`. `validate` refuses to enable a `template` entry.
 4. If your tenant is not US-1, change `FALCON_BASE_URL` in the registry entry to your region (US-2, EU-1 and US-GOV `api.*.crowdstrike.com` hosts are allowlisted in `policy/security-policy.json`).
 5. Set `"enabled": true` and run `agentcfg validate` and `agentcfg apply`.
+
+Falcon results become model input. With Claude, that input is a "Material" under Anthropic's terms: on consumer plans it can be used for training unless training is turned off in privacy settings, while the Commercial Terms (API, Team, Enterprise) bar training on it. Falcon data includes other people's user names, hosts and command lines, so use the integration only under terms that fit that data; the skill tells the agent to confirm this before the first query.
 
 Upstream marks `falcon-mcp` as in maintenance mode and recommends CrowdStrike's hosted MCP server for new work; switching to it would be a remote (`streamable_http`) registry entry instead.
 
@@ -343,8 +345,7 @@ agentconfig/
 │   └── upstream-schemas/                      # Pinned reference snapshots (agentskills, claude-code, codex, gemini-cli, opencode)
 ├── canonical/
 │   ├── rules/
-│   │   ├── core.md                            # Shared canonical baseline rules
-│   │   └── falcon.md                          # CrowdStrike Falcon credential & untrusted-data rules
+│   │   └── core.md                            # Shared canonical baseline rules
 │   ├── skills/
 │   │   ├── agent-hygiene/
 │   │   │   └── SKILL.md                       # Shared hygiene & pre-trust review skill
