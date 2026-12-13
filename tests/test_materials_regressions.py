@@ -98,7 +98,8 @@ class ForensicMaterialsTests(IsolatedEnvMixin, unittest.TestCase):
     def test_opencode_sqlite_store_is_withheld(self) -> None:
         oc = self.home_dir / ".local" / "share" / "opencode"
         oc.mkdir(parents=True)
-        for name in ("opencode.db", "opencode.db-wal"):
+        for name in ("opencode.db", "opencode.db-wal", "opencode.sqlite3", "opencode.sqlite3-wal",
+                     "opencode.sqlite3-shm", "opencode.sqlite3-journal", "x.sqlite-journal", "y.db3"):
             (oc / name).write_bytes(b"SQLite format 3\x00 oauth-token-value")
         res = capture_forensic_bundle(self._ctx(), "opencode")
         bundle = Path(res["bundle_dir"])

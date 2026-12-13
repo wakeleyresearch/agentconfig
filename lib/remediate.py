@@ -1053,8 +1053,7 @@ _MATERIAL_SUFFIXES = (".jsonl", ".jsonl.gz", ".ndjson")
 _MATERIAL_NAME_PARTS = ("conversation", "summar", "transcript", "chat", "prompt")
 # Harness SQLite stores (e.g. ~/.local/share/opencode/opencode.db) hold sessions and,
 # for some harnesses, API keys or OAuth tokens: never copy them by default.
-_SQLITE_SUFFIXES = (".db", ".sqlite", ".sqlite3", ".db-wal", ".db-shm", ".db-journal",
-                    ".sqlite-wal", ".sqlite-shm", ".sqlite-journal")
+_SQLITE_NAME_RE = re.compile(r"\.(?:db|db3|sqlite|sqlite3)(?:-(?:wal|shm|journal))?$")
 # JSON keys holding prompt history inside otherwise-useful config files (.claude.json).
 _MATERIAL_JSON_KEYS = frozenset({"history", "pastedContents", "lastPrompt"})
 
@@ -1069,7 +1068,7 @@ def _is_material_path(src: Path, home_dir: Path, memory_roots: tuple[str, ...]) 
     name = src.name.lower()
     if name.endswith(_MATERIAL_SUFFIXES) or name.startswith("history"):
         return True
-    if name.endswith(_SQLITE_SUFFIXES):
+    if _SQLITE_NAME_RE.search(name):
         return True
     if any(part in name for part in _MATERIAL_NAME_PARTS):
         return True
