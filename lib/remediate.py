@@ -21,6 +21,7 @@ from .cleanse import (
     HARNESS_MEMORY_ROOTS,
     HARNESS_RUNTIME_ROOTS,
     PROTECTED_AUTH_REL_PATHS,
+    _is_modelfile,
     is_auth_path,
     resolve_cleanse_harnesses,
     run_cleanse,
@@ -1067,6 +1068,9 @@ def _is_material_path(src: Path, home_dir: Path, memory_roots: tuple[str, ...]) 
             return True
     name = src.name.lower()
     if name.endswith(_MATERIAL_SUFFIXES) or name.startswith("history"):
+        return True
+    if _is_modelfile(src):
+        # Ollama/LiteRT-LM Modelfiles can carry SYSTEM prompts (cleanse treats them as memory).
         return True
     if _SQLITE_NAME_RE.search(name):
         return True

@@ -1045,6 +1045,8 @@ def _cleanse_memory(
     prev_sizes = _latest_memory_snapshot_sizes(ctx)
     if not session.dry_run and deduped:
         _snapshot_memory_files(ctx, deduped)
+    if not session.dry_run:
+        # Prune even when no memory files remain, so copies of deleted memory expire too.
         prune_state_subdirs(
             ctx.state_dir / "memory-snapshots",
             retention_limit(policy, "memory_snapshots"),

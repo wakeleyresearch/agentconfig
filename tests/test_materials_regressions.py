@@ -123,6 +123,8 @@ class ForensicMaterialsTests(IsolatedEnvMixin, unittest.TestCase):
         ol.mkdir()
         (ol / "agentcfg-ollama.env").write_text("OLLAMA_HOST=127.0.0.1:11434\n", encoding="utf-8")
         (ol / "history").write_text("private ollama prompt\n", encoding="utf-8")
+        for name in ("Modelfile", "custom.modelfile", "Modelfile.local"):
+            (ol / name).write_text("SYSTEM private ollama prompt\n", encoding="utf-8")
         res = capture_forensic_bundle(self._ctx(), "ollama")
         bundle = Path(res["bundle_dir"])
         self.assertTrue((bundle / "files" / ".ollama" / "agentcfg-ollama.env").is_file())
@@ -162,6 +164,18 @@ class StateRetentionTests(IsolatedEnvMixin, unittest.TestCase):
         self.assertTrue((outside / "keep.txt").exists())
         with self.assertRaises(ValueError):
             prune_state_subdirs(root, 0, boundary_root=self.state_dir)
+
+    def test_memory_snapshots_are_pruned_even_without_memory_files(self) -> None:
+        from lib.cleanse import run_cleanse
+
+        keep = load_security_policy(REPO_ROOT)["retention"]["memory_snapshots"]
+        base = self.state_dir / "memory-snapshots"
+        base.mkdir()
+        for i in range(keep + 4):
+            (base / f"20200101T0000{i:02d}Z").mkdir()
+        ctx = RuntimeContext.from_args(repo=REPO_ROOT, home=self.home_dir, state_dir=self.state_dir)
+        run_cleanse(ctx, scope="memory", dry_run=False, auto_quarantine=True)
+        self.assertEqual(len(list(base.iterdir())), keep)
 
     def test_apply_prunes_old_apply_snapshots_but_not_failsafe(self) -> None:
         keep = load_security_policy(REPO_ROOT)["retention"]["snapshots"]
