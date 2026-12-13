@@ -14,10 +14,11 @@ import os
 import unittest
 from pathlib import Path
 
+from lib.cleanse import PROTECTED_AUTH_REL_PATHS
 from lib.paths import RuntimeContext, prune_state_subdirs
-from lib.policy import load_security_policy
+from lib.policy import claude_credential_deny_gaps, load_security_policy, validate_repo
 from lib.remediate import capture_forensic_bundle
-from tests.helpers import IsolatedEnvMixin, REPO_ROOT, run_agentcfg
+from tests.helpers import IsolatedEnvMixin, REPO_ROOT, copy_repo_fixture, run_agentcfg
 
 TRANSCRIPT_TEXT = "user: my private prompt about payroll\nassistant: private answer\n"
 
@@ -118,6 +119,43 @@ class StateRetentionTests(IsolatedEnvMixin, unittest.TestCase):
         self.assertIn("20190101T000000Z-000000-failsafe", names)
         self.assertEqual(len([n for n in names if not n.endswith("-failsafe")]), keep)
         self.assertFalse((snaps / "20200101T000000Z-000000-apply").exists())
+
+
+class ClaudeCredentialDenyTests(IsolatedEnvMixin, unittest.TestCase):
+    """M2: Claude Code is denied Read on every credential file the repo protects."""
+
+    def test_shipped_deny_lists_cover_all_protected_credentials(self) -> None:
+        policy = load_security_policy(REPO_ROOT)
+        harness = json.loads((REPO_ROOT / "canonical" / "harnesses" / "claude-code.json").read_text(encoding="utf-8"))
+        failsafe = json.loads(
+            (REPO_ROOT / "canonical" / "profiles" / "failsafe" / "claude" / "settings.json").read_text(encoding="utf-8")
+        )
+        for deny in (harness["base_settings"]["permissions"]["deny"], failsafe["permissions"]["deny"]):
+            self.assertEqual(claude_credential_deny_gaps(deny, policy), [])
+        self.assertTrue(claude_credential_deny_gaps(["Read(~/.ssh/**)"], policy))
+        self.assertIn(".config/sops/age", claude_credential_deny_gaps([], policy))
+        for rel in PROTECTED_AUTH_REL_PATHS:
+            self.assertIn(rel, claude_credential_deny_gaps([], policy))
+
+    def test_validate_fails_when_a_credential_deny_is_removed(self) -> None:
+        repo = copy_repo_fixture(self.tmp_path / "repo")
+        hp = repo / "canonical" / "harnesses" / "claude-code.json"
+        doc = json.loads(hp.read_text(encoding="utf-8"))
+        doc["base_settings"]["permissions"]["deny"].remove("Read(~/.claude/.credentials.json)")
+        hp.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+        ctx = RuntimeContext.from_args(repo=repo, home=self.home_dir, state_dir=self.state_dir)
+        report = validate_repo(ctx, run_agy=False, check_grok_home=False)
+        hits = [f for f in report.findings if f.code == "CLAUDE_CREDENTIAL_READ_NOT_DENIED"]
+        self.assertEqual(len(hits), 1)
+        self.assertIn("~/.claude/.credentials.json", hits[0].message)
+
+    def test_apply_renders_credential_denies_into_claude_settings(self) -> None:
+        proc = run_agentcfg("apply", "--json", home=self.home_dir, state_dir=self.state_dir)
+        self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
+        settings = json.loads((self.home_dir / ".claude" / "settings.json").read_text(encoding="utf-8"))
+        deny = settings["permissions"]["deny"]
+        for rule in ("Read(~/.claude/.credentials.json)", "Read(~/.config/sops/age/**)", "Read(~/.codex/auth.json)"):
+            self.assertIn(rule, deny)
 
 
 if __name__ == "__main__":
