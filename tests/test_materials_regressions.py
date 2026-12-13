@@ -81,6 +81,20 @@ class ForensicMaterialsTests(IsolatedEnvMixin, unittest.TestCase):
         manifest = json.loads((bundle / "forensic-manifest.json").read_text(encoding="utf-8"))
         self.assertIn(".claude.json", {Path(e["original_path"]).name for e in manifest["withheld_files"]})
 
+    def test_antigravity_conversation_summary_databases_are_withheld(self) -> None:
+        agy = self.home_dir / ".gemini" / "antigravity-cli"
+        agy.mkdir(parents=True)
+        for name in ("conversation_summaries.db", "conversation_summaries.db-wal", "jetbox_summaries_proto.pb"):
+            (agy / name).write_bytes(b"private summary of a conversation")
+        res = capture_forensic_bundle(self._ctx(), "antigravity")
+        bundle = Path(res["bundle_dir"])
+        self.assertNotIn(b"private summary of a conversation", self._bundle_bytes(bundle))
+        manifest = json.loads((bundle / "forensic-manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            {Path(e["original_path"]).name for e in manifest["withheld_files"]},
+            {"conversation_summaries.db", "conversation_summaries.db-wal", "jetbox_summaries_proto.pb"},
+        )
+
     def test_opt_in_copies_materials(self) -> None:
         res = capture_forensic_bundle(self._ctx(materials=True), "claude-code")
         blob = self._bundle_bytes(Path(res["bundle_dir"]))

@@ -1051,6 +1051,9 @@ _MATERIAL_DIR_PARTS = frozenset(
     }
 )
 _MATERIAL_SUFFIXES = (".jsonl", ".jsonl.gz", ".ndjson")
+# File-name fragments of conversation stores kept outside such directories, e.g.
+# Antigravity's conversation_summaries.db* and jetbox_summaries_proto.pb.
+_MATERIAL_NAME_PARTS = ("conversation", "summar", "transcript", "chat", "prompt")
 # JSON keys holding prompt history inside otherwise-useful config files (.claude.json).
 _MATERIAL_JSON_KEYS = frozenset({"history", "pastedContents", "lastPrompt"})
 
@@ -1064,6 +1067,8 @@ def _is_material_path(src: Path, home_dir: Path, memory_roots: tuple[str, ...]) 
             return True
     name = src.name.lower()
     if name.endswith(_MATERIAL_SUFFIXES) or name.startswith("history"):
+        return True
+    if any(part in name for part in _MATERIAL_NAME_PARTS):
         return True
     try:
         rel_parts = abs_src.relative_to(abs_home).parts[:-1]
