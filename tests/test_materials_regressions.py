@@ -118,6 +118,16 @@ class ForensicMaterialsTests(IsolatedEnvMixin, unittest.TestCase):
         res = capture_forensic_bundle(self._ctx(materials=True), "claude-code", proc_findings=audit)
         self.assertIn("private prompt in argv", Path(res["manifest_path"]).read_text(encoding="utf-8"))
 
+    def test_whole_tree_memory_roots_keep_runtime_config(self) -> None:
+        ol = self.home_dir / ".ollama"
+        ol.mkdir()
+        (ol / "agentcfg-ollama.env").write_text("OLLAMA_HOST=127.0.0.1:11434\n", encoding="utf-8")
+        (ol / "history").write_text("private ollama prompt\n", encoding="utf-8")
+        res = capture_forensic_bundle(self._ctx(), "ollama")
+        bundle = Path(res["bundle_dir"])
+        self.assertTrue((bundle / "files" / ".ollama" / "agentcfg-ollama.env").is_file())
+        self.assertNotIn(b"private ollama prompt", self._bundle_bytes(bundle))
+
     def test_opt_in_copies_materials(self) -> None:
         res = capture_forensic_bundle(self._ctx(materials=True), "claude-code")
         blob = self._bundle_bytes(Path(res["bundle_dir"]))

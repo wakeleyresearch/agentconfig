@@ -1150,7 +1150,10 @@ def capture_forensic_bundle(
     captured_files: list[dict[str, Any]] = []
     withheld_files: list[dict[str, Any]] = []
     include_materials = bool(getattr(ctx, "forensic_materials", False))
-    memory_roots = tuple(HARNESS_MEMORY_ROOTS.get(ch, ()))
+    # A "memory root" that is also a whole config/runtime root (ollama, litert-lm) would
+    # withhold every config file; those trees rely on the name-based checks instead.
+    whole_roots = set(HARNESS_CONFIG_ROOTS.get(ch, ())) | set(HARNESS_RUNTIME_ROOTS.get(ch, ()))
+    memory_roots = tuple(r for r in HARNESS_MEMORY_ROOTS.get(ch, ()) if r not in whole_roots)
     keep_bundles = retention_limit(policy, "forensic_bundles")
     seen_paths: set[Path] = set()
     abs_home = Path(os.path.abspath(ctx.home_dir))
