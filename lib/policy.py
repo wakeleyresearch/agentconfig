@@ -1749,6 +1749,8 @@ def validate_repo(
     for rel_file, key_path in CLAUDE_DENY_FILES:
         fp = repo_root / rel_file
         if not fp.exists():
+            # Fail closed: without this file apply would deploy no deny rules at all.
+            report.add("error", "CLAUDE_DENY_MISSING", rel_file, "Required Claude Code settings source is missing")
             continue
         try:
             node: Any = parse_json(fp.read_text(encoding="utf-8"))

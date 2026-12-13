@@ -208,6 +208,13 @@ class ClaudeCredentialDenyTests(IsolatedEnvMixin, unittest.TestCase):
         self.assertEqual(len(hits), 1)
         self.assertIn("~/.claude/.credentials.json", hits[0].message)
 
+    def test_validate_fails_when_claude_harness_file_is_missing(self) -> None:
+        repo = copy_repo_fixture(self.tmp_path / "repo")
+        (repo / "canonical" / "harnesses" / "claude-code.json").unlink()
+        ctx = RuntimeContext.from_args(repo=repo, home=self.home_dir, state_dir=self.state_dir)
+        report = validate_repo(ctx, run_agy=False, check_grok_home=False)
+        self.assertIn("CLAUDE_DENY_MISSING", {f.code for f in report.findings if f.severity == "error"})
+
     def test_apply_renders_credential_denies_into_claude_settings(self) -> None:
         proc = run_agentcfg("apply", "--json", home=self.home_dir, state_dir=self.state_dir)
         self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
